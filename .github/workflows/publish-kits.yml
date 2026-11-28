@@ -15,12 +15,12 @@ on:
   workflow_dispatch:
     inputs:
       kit:
-        description: "Single kit to build (leave empty for all kits)"
+        description: "Kit to build (or 'all' for every kit)"
         required: false
-        default: ""
+        default: all
         type: choice
         options:
-          - ""
+          - all
           - relay
           - claude
           - codex
@@ -36,35 +36,42 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  select-kits:
+    name: Select kits
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.filter.outputs.matrix }}
+    steps:
+      - name: Build matrix JSON
+        id: filter
+        env:
+          SELECTED: ${{ inputs.kit || 'all' }}
+        run: |
+          all='[
+            {"kit":"relay","dockerfile":"kits/workload/relay/relay.dockerfile","description":"Relay cross-harness TUI session manager workload kit for osbx"},
+            {"kit":"claude","dockerfile":"kits/mixins/claude/claude.dockerfile","description":"Anthropic Claude Code harness mixin kit for osbx"},
+            {"kit":"codex","dockerfile":"kits/mixins/codex/codex.dockerfile","description":"OpenAI Codex CLI harness mixin kit for osbx"},
+            {"kit":"gemini","dockerfile":"kits/mixins/gemini/gemini.dockerfile","description":"Google Gemini CLI harness mixin kit for osbx"},
+            {"kit":"opencode","dockerfile":"kits/mixins/opencode/opencode.dockerfile","description":"OpenCode harness mixin kit for osbx"},
+            {"kit":"agy","dockerfile":"kits/mixins/agy/agy.dockerfile","description":"Google Antigravity CLI (agy) harness mixin kit for osbx"}
+          ]'
+          if [ "$SELECTED" = "all" ] || [ -z "$SELECTED" ]; then
+            filtered=$(printf '%s' "$all" | jq -c '{include: .}')
+          else
+            filtered=$(printf '%s' "$all" | jq -c --arg k "$SELECTED" '{include: [.[] | select(.kit == $k)]}')
+          fi
+          echo "matrix=$filtered" >> "$GITHUB_OUTPUT"
+
   build-and-push:
     name: Build kit (${{ matrix.kit }})
+    needs: select-kits
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - kit: relay
-            dockerfile: kits/workload/relay/relay.dockerfile
-            description: "Relay cross-harness TUI session manager workload kit for osbx"
-          - kit: claude
-            dockerfile: kits/mixins/claude/claude.dockerfile
-            description: "Anthropic Claude Code harness mixin kit for osbx"
-          - kit: codex
-            dockerfile: kits/mixins/codex/codex.dockerfile
-            description: "OpenAI Codex CLI harness mixin kit for osbx"
-          - kit: gemini
-            dockerfile: kits/mixins/gemini/gemini.dockerfile
-            description: "Google Gemini CLI harness mixin kit for osbx"
-          - kit: opencode
-            dockerfile: kits/mixins/opencode/opencode.dockerfile
-            description: "OpenCode harness mixin kit for osbx"
-          - kit: agy
-            dockerfile: kits/mixins/agy/agy.dockerfile
-            description: "Google Antigravity CLI (agy) harness mixin kit for osbx"
-    if: ${{ inputs.kit == '' || inputs.kit == matrix.kit }}
+      matrix: ${{ fromJson(needs.select-kits.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -110,7 +117,6 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            ${{ matrix.kit == 'agy' && vars.AGY_INSTALL_CMD != '' && format('AGY_INSTALL_CMD={0}', vars.AGY_INSTALL_CMD) || '' }}
+          build-args: ${{ (matrix.kit == 'agy' && vars.AGY_INSTALL_CMD != '') && format('AGY_INSTALL_CMD={0}', vars.AGY_INSTALL_CMD) || '' }}
           cache-from: type=gha,scope=${{ matrix.kit }}
           cache-to: type=gha,mode=max,scope=${{ matrix.kit }}
