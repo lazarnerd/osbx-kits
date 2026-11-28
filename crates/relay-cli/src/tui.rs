@@ -19,7 +19,7 @@ use relay_core::ir::{
 };
 use relay_core::manifest::{DiscoveredHarness, discover_harnesses};
 use relay_core::store::RelayStore;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -92,6 +92,8 @@ enum Action {
     },
 }
 
+const MAX_LOG_ENTRIES: usize = 50;
+
 struct App {
     store: RelayStore,
     workdir: PathBuf,
@@ -100,7 +102,7 @@ struct App {
     list_state: ListState,
     filter: String,
     modal: Modal,
-    status: String,
+    logs: VecDeque<String>,
 }
 
 impl App {
@@ -111,8 +113,6 @@ impl App {
         if !sessions.is_empty() {
             list_state.select(Some(0));
         }
-        let installed = harnesses.iter().filter(|h| h.is_installed()).count();
-        let total = harnesses.len();
         Ok(Self {
             store,
             workdir,
@@ -121,10 +121,15 @@ impl App {
             list_state,
             filter: String::new(),
             modal: Modal::None,
-            status: format!(
-                "{installed}/{total} harnesses · n:new  Enter:resume  r:resume-in  s:subscription  a:accounts  e:rename  d:delete  i:inspect  /:filter  q:quit"
-            ),
+            logs: VecDeque::new(),
         })
+    }
+
+    fn push_log(&mut self, msg: impl Into<String>) {
+        if self.logs.len() >= MAX_LOG_ENTRIES {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(msg.into());
     }
 
     fn reload(&mut self) {
@@ -313,8 +318,9 @@ impl App {
                             account,
                         };
                     }
-                    self.status =
-                        format!("Harness {last:?} is not configured; press `r` to pick another");
+                    self.push_log(format!(
+                        "Harness {last:?} is not configured; press `r` to pick another"
+                    ));
                 }
                 Action::Continue
             }
@@ -585,13 +591,13 @@ impl App {
                 if let Some(acc) = picker.selected().and_then(|i| accounts.get(i)).cloned() {
                     match self.store.set_default_account(&acc.harness, &acc.name) {
                         Ok(_) => {
-                            self.status = format!(
+                            self.push_log(format!(
                                 "Set default {} subscription to {:?}",
                                 acc.harness, acc.name
-                            );
+                            ));
                             self.open_accounts_manager();
                         }
-                        Err(e) => self.status = format!("Failed: {e}"),
+                        Err(e) => self.push_log(format!("Failed: {e}")),
                     }
                 }
             }
@@ -599,11 +605,13 @@ impl App {
                 if let Some(acc) = picker.selected().and_then(|i| accounts.get(i)).cloned() {
                     match self.store.delete_account(&acc.harness, &acc.name, false) {
                         Ok(_) => {
-                            self.status =
-                                format!("Removed subscription {}:{}", acc.harness, acc.name);
+                            self.push_log(format!(
+                                "Removed subscription {}:{}",
+                                acc.harness, acc.name
+                            ));
                             self.open_accounts_manager();
                         }
-                        Err(e) => self.status = format!("Delete failed: {e}"),
+                        Err(e) => self.push_log(format!("Delete failed: {e}")),
                     }
                 }
             }
@@ -678,7 +686,7 @@ impl App {
                 };
                 match self.store.save_account(profile) {
                     Ok(saved) => {
-                        self.status = format!(
+                        self.push_log(format!(
                             "Added subscription {}:{} (dir: {})",
                             saved.harness,
                             saved.name,
@@ -687,11 +695,11 @@ impl App {
                                 .as_ref()
                                 .map(|p| p.display().to_string())
                                 .unwrap_or_default()
-                        );
+                        ));
                         self.open_accounts_manager();
                     }
                     Err(e) => {
-                        self.status = format!("Failed to save subscription: {e}");
+                        self.push_log(format!("Failed to save subscription: {e}"));
                         self.modal = Modal::None;
                     }
                 }
@@ -724,10 +732,10 @@ impl App {
                 {
                     match self.store.rename_session(&id, &new_title) {
                         Ok(_) => {
-                            self.status = format!("Renamed session to {new_title:?}");
+                            self.push_log(format!("Renamed session to {new_title:?}"));
                             self.reload();
                         }
-                        Err(e) => self.status = format!("Rename failed: {e}"),
+                        Err(e) => self.push_log(format!("Rename failed: {e}")),
                     }
                 }
             }
@@ -744,10 +752,10 @@ impl App {
                     let title = s.title.clone();
                     match self.store.delete_session(&id) {
                         Ok(()) => {
-                            self.status = format!("Deleted session {title:?}");
+                            self.push_log(format!("Deleted session {title:?}"));
                             self.reload();
                         }
-                        Err(e) => self.status = format!("Delete failed: {e}"),
+                        Err(e) => self.push_log(format!("Delete failed: {e}")),
                     }
                 }
                 self.modal = Modal::None;
@@ -842,10 +850,10 @@ fn event_loop(
             } => {
                 let h = app.harnesses[harness_idx].clone();
                 if !h.is_installed() {
-                    app.status = format!(
+                    app.push_log(format!(
                         "Harness {:?} (`{}`) is not installed on PATH",
                         h.manifest.display_name, h.manifest.binary
-                    );
+                    ));
                     continue;
                 }
                 let acc_label = account
@@ -863,14 +871,14 @@ fn event_loop(
                 resume_tui(terminal)?;
                 match outcome {
                     Ok((sess, code)) => {
-                        app.status = format!(
+                        app.push_log(format!(
                             "Session {:?} ({}{acc_label}) finished (exit {code}) · {} turns",
                             sess.title,
                             h.manifest.id,
                             sess.turns.len()
-                        );
+                        ));
                     }
-                    Err(e) => app.status = format!("Launch error: {e}"),
+                    Err(e) => app.push_log(format!("Launch error: {e}")),
                 }
                 app.reload();
             }
@@ -881,10 +889,10 @@ fn event_loop(
             } => {
                 let h = app.harnesses[harness_idx].clone();
                 if !h.is_installed() {
-                    app.status = format!(
+                    app.push_log(format!(
                         "Harness {:?} (`{}`) is not installed on PATH",
                         h.manifest.display_name, h.manifest.binary
-                    );
+                    ));
                     continue;
                 }
                 let acc_label = account
@@ -903,12 +911,12 @@ fn event_loop(
                         } else {
                             "handoff-seed"
                         };
-                        app.status = format!(
+                        app.push_log(format!(
                             "Resumed {:?} in {}{acc_label} ({mode}, exit {code})",
                             sess.title, h.manifest.id
-                        );
+                        ));
                     }
-                    Err(e) => app.status = format!("Resume error: {e}"),
+                    Err(e) => app.push_log(format!("Resume error: {e}")),
                 }
                 app.reload();
             }
@@ -1079,6 +1087,11 @@ fn draw(f: &mut ratatui::Frame<'_>, app: &mut App) {
         }
         None => "No sessions yet.\n\nPress `n` to start a new session, `a` to manage subscriptions,\nor run `relay import <harness> <file>` to bring existing sessions into relay.".into(),
     };
+    let right_panes = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(6), Constraint::Length(6)])
+        .split(body[1]);
+
     let inspector = Paragraph::new(detail_text)
         .wrap(Wrap { trim: false })
         .block(
@@ -1086,9 +1099,36 @@ fn draw(f: &mut ratatui::Frame<'_>, app: &mut App) {
                 .borders(Borders::ALL)
                 .title("Session Details"),
         );
-    f.render_widget(inspector, body[1]);
+    f.render_widget(inspector, right_panes[0]);
 
-    let footer = Paragraph::new(app.status.as_str())
+    let log_inner_height = right_panes[1].height.saturating_sub(2) as usize;
+    let log_inner_width = right_panes[1].width.saturating_sub(2).max(1) as usize;
+    let log_widget = if app.logs.is_empty() {
+        Paragraph::new("No activity yet.")
+            .style(Style::default().fg(Color::DarkGray))
+            .block(Block::default().borders(Borders::ALL).title("Log"))
+    } else {
+        let total_wrapped_lines: usize = app
+            .logs
+            .iter()
+            .map(|entry| entry.chars().count().max(1).div_ceil(log_inner_width))
+            .sum();
+        let scroll = total_wrapped_lines.saturating_sub(log_inner_height) as u16;
+        let log_lines: Vec<Line<'_>> = app.logs.iter().map(|s| Line::raw(s.as_str())).collect();
+        Paragraph::new(log_lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
+            .style(Style::default().fg(Color::Gray))
+            .block(Block::default().borders(Borders::ALL).title("Log"))
+    };
+    f.render_widget(log_widget, right_panes[1]);
+
+    let installed_count = installed_list.len();
+    let total_harnesses = app.harnesses.len();
+    let help_text = format!(
+        "{installed_count}/{total_harnesses} harnesses · n:new Enter:resume r:resume-in s:sub a:accounts e:rename d:delete i:inspect /:filter q:quit"
+    );
+    let footer = Paragraph::new(help_text)
         .style(Style::default().fg(Color::Gray))
         .block(Block::default().borders(Borders::TOP));
     f.render_widget(footer, chunks[2]);
@@ -1446,4 +1486,56 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(v[1])[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn draw_places_log_under_session_details_without_overwriting_help_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = RelayStore::open(tmp.path().join("relay")).unwrap();
+        let mut app = App::new(store, tmp.path().to_path_buf()).unwrap();
+        app.push_log(
+            "Resumed \"Workspace contents overview\" in agy:personal (handoff-seed, exit 0)",
+        );
+
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+
+        let buf = terminal.backend().buffer();
+        let row_text =
+            |y: u16| -> String { (0..120).map(|x| buf[(x, y)].symbol()).collect::<String>() };
+        let all_rows: Vec<String> = (0..30).map(row_text).collect();
+
+        // Bottom row always keeps the keybindings help line intact.
+        let footer_row = &all_rows[29];
+        assert!(
+            footer_row.contains("n:new") && footer_row.contains("q:quit"),
+            "help line missing from footer row: {footer_row:?}"
+        );
+        assert!(
+            !footer_row.contains("Resumed"),
+            "log message leaked onto footer row: {footer_row:?}"
+        );
+
+        // Log box appears below Session Details and above the footer, containing the log entry.
+        let details_y = all_rows
+            .iter()
+            .position(|r| r.contains("Session Details"))
+            .expect("Session Details title");
+        let log_y = all_rows
+            .iter()
+            .position(|r| r.contains("Log"))
+            .expect("Log title");
+        assert!(log_y > details_y && log_y < 28);
+        let log_section = all_rows[log_y..28].join("\n");
+        assert!(
+            log_section.contains("Resumed \"Workspace contents overview\""),
+            "expected log message inside Log pane, got:\n{log_section}"
+        );
+    }
 }

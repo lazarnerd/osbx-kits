@@ -220,11 +220,229 @@ fn cross_harness_roundtrip_claude_codex_gemini_opencode_agy() {
     // 5. Compile OpenCode -> Antigravity CLI (handoff-seed mode).
     let agy_spec = prepare_resume(&store, &mut session, "agy", "agy", &env).unwrap();
     assert!(!agy_spec.lossless_native);
+    assert_eq!(
+        agy_spec.args.first().map(String::as_str),
+        Some("--prompt-interactive")
+    );
+    assert_eq!(agy_spec.args.len(), 2);
+    assert!(agy_spec.args[1].contains("Fix virtio-fs mount race"));
     let handoff_path = agy_spec.handoff_file.unwrap();
     assert!(handoff_path.is_file());
     let handoff = fs::read_to_string(&handoff_path).unwrap();
     assert!(handoff.contains("Fix virtio-fs mount race"));
     assert!(handoff.contains("I found the race condition."));
+}
+
+#[test]
+fn real_agy_cli_transcript_imports_and_compiles_valid_claude_session() {
+    let tmp = tempdir().unwrap();
+    let store = RelayStore::open(tmp.path().join("relay")).unwrap();
+    let home = tmp.path().join("home");
+    let workdir = tmp.path().join("10_PROJECTS").join("osbx-env");
+    fs::create_dir_all(&workdir).unwrap();
+
+    // Configure an `agy:personal` subscription — agy CLI still writes brain/ under
+    // `$HOME/.gemini/antigravity-cli/brain/<conv-id>/`, NOT under `XDG_CONFIG_HOME`.
+    let agy_acc = store
+        .save_account(AccountProfile {
+            name: "personal".into(),
+            harness: "agy".into(),
+            label: "Personal AGY".into(),
+            config_dir: None,
+            env: BTreeMap::new(),
+            is_default: true,
+        })
+        .unwrap();
+    let agy_env = HarnessEnv::for_account(&store, &home, Some(agy_acc)).unwrap();
+    let claude_env = HarnessEnv::system(&home);
+
+    let conv_id = "78b1b1dd-ccf0-4e00-b915-264d8fd9759c";
+    let agy_root = home.join(".gemini").join("antigravity-cli");
+    let brain = agy_root.join("brain").join(conv_id);
+    let logs = brain.join(".system_generated").join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(agy_root.join("cache")).unwrap();
+    fs::write(
+        agy_root.join("cache").join("last_conversations.json"),
+        format!(r#"{{"{}": "{conv_id}"}}"#, workdir.display()),
+    )
+    .unwrap();
+
+    // Real Antigravity CLI `transcript_full.jsonl` schema:
+    // USER_INPUT with XML envelope, PLANNER_RESPONSE with parallel tool_calls (no `id`),
+    // paired GENERIC steps, SYSTEM_MESSAGE noise, CHECKPOINT, and final PLANNER_RESPONSE.
+    let transcript_full = concat!(
+        r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-28T21:51:08Z","content":"<USER_REQUEST>\nwhat is in this workspace?\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-28T22:51:08+01:00.\n</ADDITIONAL_METADATA>"}"#,
+        "\n",
+        r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-28T21:51:10Z","model":"gemini-4-neon-high","thinking":"Inspecting workspace files","tool_calls":[{"name":"update_focus","args":{"focus":"Inspecting workspace"}},{"name":"read_file","args":{"Path":"/workspace/README.md","StartLine":1,"EndLine":50}},{"name":"run_command","args":{"CommandLine":"ls -la","toolSummary":"List files"}}]}"#,
+        "\n",
+        r#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-28T21:51:11Z","content":"Created At: 2026-11-28T22:51:11+01:00\nCompleted At: 2026-11-28T22:51:11+01:00\nOK"}"#,
+        "\n",
+        r#"{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-28T21:51:12Z","content":"Created At: 2026-11-28T22:51:12+01:00\nCompleted At: 2026-11-28T22:51:12+01:00\n# osbx README"}"#,
+        "\n",
+        r#"{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-28T21:51:13Z","content":"Created At: 2026-11-28T22:51:13+01:00\nCompleted At: 2026-11-28T22:51:13+01:00\ntotal 8\nosbx\nosbx-kits"}"#,
+        "\n",
+        r#"{"step_index":5,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-11-28T21:51:14Z","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user."}"#,
+        "\n",
+        r#"{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-28T21:51:15Z","model":"gemini-4-neon-high","content":"The workspace contains osbx and osbx-kits."}"#,
+        "\n",
+    );
+    fs::write(logs.join("transcript_full.jsonl"), transcript_full).unwrap();
+    // Compact transcript also exists (truncated) — import must prefer transcript_full.jsonl.
+    fs::write(logs.join("transcript.jsonl"), "{}\n").unwrap();
+
+    // 1. Account-scoped `agy` adapter must discover the brain dir under `~/.gemini/antigravity-cli/brain`.
+    let agy_adapter = relay_core::adapters::get_adapter("agy").unwrap();
+    let found = agy_adapter
+        .find_latest_native(&agy_env, &workdir)
+        .unwrap()
+        .expect("should discover agy CLI brain under ~/.gemini/antigravity-cli/brain");
+    assert_eq!(found.0, conv_id);
+    assert_eq!(found.1, brain);
+
+    // 2. Ingest into canonical IR and verify XML stripping, tool pairing, and SYSTEM_MESSAGE skip.
+    let wd_str = workdir.to_string_lossy().into_owned();
+    let mut session =
+        ingest_native(&store, "agy", Some("personal"), &brain, None, Some(&wd_str)).unwrap();
+    assert_eq!(session.title, "what is in this workspace?");
+    assert_eq!(session.message_count(), 2);
+    assert_eq!(session.tool_call_count(), 3);
+    assert!(!session.turns.iter().any(|t| matches!(
+        t,
+        Turn::User { text, .. } if text.contains("<USER_REQUEST>") || text.contains("<ADDITIONAL_METADATA>")
+    )));
+    assert!(!session.turns.iter().any(|t| matches!(
+        t,
+        Turn::SystemNote { text, .. } if text.contains("<SYSTEM_MESSAGE>")
+    )));
+
+    // 3. Same-harness `agy:personal` -> `agy:personal` lossless resume finds brain & passes `--conversation`.
+    let same_agy = prepare_resume(&store, &mut session, "agy", "agy", &agy_env).unwrap();
+    assert!(same_agy.lossless_native);
+    assert_eq!(same_agy.args, vec!["--conversation", conv_id]);
+
+    // 4. Cross-harness `agy` -> `claude` writes a Claude-valid JSONL under the underscore-sanitized slug.
+    let claude_spec =
+        prepare_resume(&store, &mut session, "claude", "claude", &claude_env).unwrap();
+    assert!(!claude_spec.lossless_native);
+    let claude_path = claude_spec.native_path.unwrap();
+    let path_str = claude_path.to_string_lossy();
+    assert!(
+        path_str.contains("10-PROJECTS-osbx-env"),
+        "expected underscore replaced with dash in Claude slug, got: {path_str}"
+    );
+
+    let claude_lines: Vec<serde_json::Value> = fs::read_to_string(&claude_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    // Verify tool_use grouping + schema normalization + strict tool_use/tool_result pairing:
+    // - `Read` has `file_path` (not `Path`), `Bash` has `command` (not `CommandLine`)
+    // - `update_focus` is degraded to text
+    // - All `tool_use` blocks live in ONE assistant message immediately followed by ONE user
+    //   message containing matching `tool_result` blocks for every `tool_use_id`.
+    // - Non-Claude model name (`gemini-4-neon-high`) is never written as a Claude model.
+    let mut seen_tool_use_ids = Vec::new();
+    let mut pending_tool_use_ids: Vec<String> = Vec::new();
+    for rec in &claude_lines {
+        let rtype = rec.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if rtype == "assistant" {
+            assert!(
+                pending_tool_use_ids.is_empty(),
+                "assistant message arrived while previous tool_use ids had no tool_result: {pending_tool_use_ids:?}"
+            );
+            let msg = rec.get("message").unwrap();
+            let model = msg.get("model").and_then(|v| v.as_str()).unwrap();
+            assert!(
+                model.starts_with("claude-"),
+                "non-claude model leaked: {model}"
+            );
+            for block in msg.get("content").unwrap().as_array().unwrap() {
+                if block.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
+                    let id = block.get("id").and_then(|v| v.as_str()).unwrap();
+                    assert!(!id.is_empty());
+                    let name = block.get("name").and_then(|v| v.as_str()).unwrap();
+                    let input = block.get("input").unwrap();
+                    match name {
+                        "Read" => assert_eq!(
+                            input.get("file_path").and_then(|v| v.as_str()),
+                            Some("/workspace/README.md")
+                        ),
+                        "Bash" => assert_eq!(
+                            input.get("command").and_then(|v| v.as_str()),
+                            Some("ls -la")
+                        ),
+                        other => panic!("unexpected mapped Claude tool: {other}"),
+                    }
+                    seen_tool_use_ids.push(id.to_owned());
+                    pending_tool_use_ids.push(id.to_owned());
+                }
+            }
+        } else if rtype == "user" && !pending_tool_use_ids.is_empty() {
+            let content = rec
+                .get("message")
+                .unwrap()
+                .get("content")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            let got_ids: Vec<String> = content
+                .iter()
+                .filter(|b| b.get("type").and_then(|v| v.as_str()) == Some("tool_result"))
+                .map(|b| {
+                    b.get("tool_use_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(got_ids, pending_tool_use_ids);
+            pending_tool_use_ids.clear();
+        }
+    }
+    assert_eq!(
+        seen_tool_use_ids.len(),
+        2,
+        "expected Read and Bash tool_use blocks"
+    );
+    assert!(pending_tool_use_ids.is_empty());
+}
+
+#[test]
+fn claude_export_handles_empty_session_and_strips_exit_noise() {
+    let tmp = tempdir().unwrap();
+    let store = RelayStore::open(tmp.path().join("relay")).unwrap();
+    let home = tmp.path().join("home");
+    let env = HarnessEnv::system(&home);
+
+    // 1. Empty session exported to Claude still emits at least one user turn so `claude --resume`
+    // does not fail with "No conversation found with session ID".
+    let mut empty = relay_core::ir::CanonicalSession::new("Empty AGY", "/workspace", "agy");
+    store.save_session(&empty).unwrap();
+    let spec = prepare_resume(&store, &mut empty, "claude", "claude", &env).unwrap();
+    let exported = fs::read_to_string(spec.native_path.unwrap()).unwrap();
+    assert!(exported.contains("\"type\":\"user\""));
+
+    // 2. Claude import strips `/exit` and `<local-command-stdout>Bye!</local-command-stdout>` noise.
+    let claude_file = tmp.path().join("exit-noise.jsonl");
+    fs::write(
+        &claude_file,
+        concat!(
+            r#"{"type":"user","uuid":"u1","sessionId":"s1","cwd":"/workspace","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"hello"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a1","sessionId":"s1","cwd":"/workspace","timestamp":"2026-11-28T10:00:01Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hi"}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u2","sessionId":"s1","cwd":"/workspace","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":"<command-name>/exit</command-name>\n<command-message>exit</command-message>"}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u3","sessionId":"s1","cwd":"/workspace","timestamp":"2026-11-28T10:00:02Z","message":{"role":"user","content":"<local-command-stdout>Bye!</local-command-stdout>"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let imported = ingest_native(&store, "claude", None, &claude_file, None, None).unwrap();
+    assert_eq!(imported.message_count(), 2);
 }
 
 #[test]

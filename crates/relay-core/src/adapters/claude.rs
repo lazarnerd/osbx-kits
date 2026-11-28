@@ -1,15 +1,20 @@
 //! Claude Code adapter (`~/.claude/projects/<project-slug>/<uuid>.jsonl`).
 //!
 //! - Import is strictly version-tolerant: unknown event types (`api-request`, `cost-state`,
-//!   `file-history-snapshot`, `atis-latch`, etc.) are skipped cleanly.
+//!   `file-history-snapshot`, `atis-latch`, etc.) and local slash-command exit envelopes are
+//!   skipped cleanly.
 //! - Provider-bound `thinking` signatures and `redacted_thinking` blocks are stripped from
 //!   the canonical IR and preserved only in `raw/claude/` for lossless same-harness resume.
+//! - Export normalizes tool arguments to Claude Code's tool schemas, groups parallel `tool_use`
+//!   calls into a single `assistant` turn immediately followed by a single `user` turn with all
+//!   matching `tool_result` blocks, and degrades unmapped or unpaired tool calls safely to text.
 
 use crate::adapters::{HarnessAdapter, HarnessEnv, LaunchSpec, NativeExport, title_from_turns};
 use crate::ir::{CanonicalSession, ToolKind, Turn, truncate_str};
 use crate::{RelayError, Result};
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -18,30 +23,141 @@ use uuid::Uuid;
 pub struct ClaudeAdapter;
 
 /// Encode a workspace path into Claude Code's project directory slug
-/// (e.g. `/home/agent/osbx` -> `-home-agent-osbx`).
+/// (e.g. `/home/nerd/workspaces/10_PROJECTS/osbx-env` -> `-home-nerd-workspaces-10-PROJECTS-osbx-env`).
+///
+/// Claude Code replaces every non-ASCII-alphanumeric character with `-`.
 pub fn project_slug(workdir: &str) -> String {
     workdir
         .chars()
-        .map(|c| {
-            if c == '/' || c == '\\' || c == ':' || c == '.' || c == ' ' {
-                '-'
-            } else {
-                c
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
 }
 
-fn claude_tool_name(kind: ToolKind) -> Option<&'static str> {
+fn str_field(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    for &k in keys {
+        if let Some(s) = obj.get(k).and_then(Value::as_str)
+            && !s.is_empty()
+        {
+            return Some(s.to_owned());
+        }
+    }
+    None
+}
+
+fn u64_field(obj: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    for &k in keys {
+        if let Some(v) = obj.get(k) {
+            if let Some(n) = v.as_u64() {
+                return Some(n);
+            }
+            if let Some(s) = v.as_str()
+                && let Ok(n) = s.parse::<u64>()
+            {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// Normalize a canonical `(ToolKind, args)` into a Claude Code native tool name and input object.
+/// Returns `None` if the tool or its arguments do not cleanly map to a Claude Code tool schema,
+/// in which case the caller degrades the tool call safely to a plain-text summary.
+fn normalize_claude_tool(kind: ToolKind, args: &Value) -> Option<(&'static str, Value)> {
+    let obj = args.as_object()?;
     match kind {
-        ToolKind::ReadFile => Some("Read"),
-        ToolKind::EditFile => Some("Edit"),
-        ToolKind::WriteFile => Some("Write"),
-        ToolKind::Shell => Some("Bash"),
-        ToolKind::Search => Some("Grep"),
-        ToolKind::Web => Some("WebFetch"),
+        ToolKind::ReadFile => {
+            let file_path = str_field(obj, &["file_path", "Path", "path", "TargetFile", "file"])?;
+            let mut out = Map::new();
+            out.insert("file_path".into(), Value::String(file_path));
+            if let Some(offset) = u64_field(obj, &["offset", "StartLine"]) {
+                out.insert("offset".into(), json!(offset));
+            }
+            if let Some(limit) = u64_field(obj, &["limit"]) {
+                out.insert("limit".into(), json!(limit));
+            }
+            Some(("Read", Value::Object(out)))
+        }
+        ToolKind::EditFile => {
+            let file_path = str_field(obj, &["file_path", "Path", "path", "TargetFile"])?;
+            let old_string = str_field(
+                obj,
+                &["old_string", "Target", "TargetContent", "oldText", "old"],
+            )?;
+            let new_string = str_field(
+                obj,
+                &[
+                    "new_string",
+                    "Replacement",
+                    "ReplacementContent",
+                    "newText",
+                    "new",
+                ],
+            )?;
+            Some((
+                "Edit",
+                json!({
+                    "file_path": file_path,
+                    "old_string": old_string,
+                    "new_string": new_string,
+                }),
+            ))
+        }
+        ToolKind::WriteFile => {
+            let file_path = str_field(obj, &["file_path", "Path", "path", "TargetFile"])?;
+            let content = str_field(obj, &["content", "Content", "CodeContent"])?;
+            Some((
+                "Write",
+                json!({
+                    "file_path": file_path,
+                    "content": content,
+                }),
+            ))
+        }
+        ToolKind::Shell => {
+            let command = str_field(obj, &["command", "CommandLine", "cmd"])?;
+            let mut out = Map::new();
+            out.insert("command".into(), Value::String(command));
+            if let Some(desc) = str_field(obj, &["description", "toolSummary"]) {
+                out.insert("description".into(), Value::String(desc));
+            }
+            Some(("Bash", Value::Object(out)))
+        }
+        ToolKind::Search => {
+            let pattern = str_field(obj, &["pattern", "Query", "query", "Pattern"])?;
+            let mut out = Map::new();
+            out.insert("pattern".into(), Value::String(pattern));
+            if let Some(path) = str_field(obj, &["path", "SearchPath", "SearchDirectory"]) {
+                out.insert("path".into(), Value::String(path));
+            }
+            Some(("Grep", Value::Object(out)))
+        }
+        ToolKind::Web => {
+            let url = str_field(obj, &["url", "Url", "URL"])?;
+            let prompt = str_field(obj, &["prompt", "query"]).unwrap_or_else(|| "Summarize".into());
+            Some(("WebFetch", json!({ "url": url, "prompt": prompt })))
+        }
         ToolKind::Other => None,
     }
+}
+
+fn sanitize_tool_use_id(raw: &str, fallback_idx: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if cleaned.is_empty() {
+        format!("relay_call_{fallback_idx}")
+    } else {
+        cleaned
+    }
+}
+
+fn is_local_command_noise(s: &str) -> bool {
+    let t = s.trim();
+    (t.starts_with("<command-name>") && t.contains("</command-name>"))
+        || (t.starts_with("<local-command-stdout>") && t.ends_with("</local-command-stdout>"))
+        || (t.starts_with("<local-command-caveat>") && t.ends_with("</local-command-caveat>"))
 }
 
 fn extract_text_content(val: &Value) -> String {
@@ -66,6 +182,17 @@ fn parse_ts(v: Option<&Value>) -> Option<DateTime<Utc>> {
     v.and_then(Value::as_str)
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn turn_timestamp(turn: &Turn, fallback: DateTime<Utc>) -> DateTime<Utc> {
+    match turn {
+        Turn::User { timestamp, .. }
+        | Turn::Assistant { timestamp, .. }
+        | Turn::ToolCall { timestamp, .. }
+        | Turn::ToolResult { timestamp, .. }
+        | Turn::SystemNote { timestamp, .. }
+        | Turn::CompactionSummary { timestamp, .. } => timestamp.unwrap_or(fallback),
+    }
 }
 
 impl HarnessAdapter for ClaudeAdapter {
@@ -142,7 +269,7 @@ impl HarnessAdapter for ClaudeAdapter {
                         continue;
                     };
                     if let Some(s) = content.as_str() {
-                        if !s.trim().is_empty() {
+                        if !s.trim().is_empty() && !is_local_command_noise(s) {
                             turns.push(Turn::User {
                                 text: s.to_owned(),
                                 attachments: Vec::new(),
@@ -156,6 +283,7 @@ impl HarnessAdapter for ClaudeAdapter {
                                 "text" => {
                                     if let Some(t) = b.get("text").and_then(Value::as_str)
                                         && !t.trim().is_empty()
+                                        && !is_local_command_noise(t)
                                     {
                                         text_parts.push(t.to_owned());
                                     }
@@ -317,130 +445,219 @@ impl HarnessAdapter for ClaudeAdapter {
             "aiTitle": session.title,
         }))?);
 
-        let mut parent_uuid: Option<String> = None;
-        let mut degraded_call_ids = std::collections::BTreeSet::new();
-
+        // Index all ToolResults by call_id so every emitted `tool_use` is guaranteed to have a
+        // matching `tool_result` in the immediately following `user` message.
+        let mut results_by_id: BTreeMap<&str, (&str, bool, DateTime<Utc>)> = BTreeMap::new();
         for turn in &session.turns {
-            let uuid = Uuid::new_v4().to_string();
-            let ts = match turn {
-                Turn::User { timestamp, .. }
-                | Turn::Assistant { timestamp, .. }
-                | Turn::ToolCall { timestamp, .. }
-                | Turn::ToolResult { timestamp, .. }
-                | Turn::SystemNote { timestamp, .. }
-                | Turn::CompactionSummary { timestamp, .. } => {
-                    timestamp.unwrap_or(session.updated_at)
-                }
+            if let Turn::ToolResult {
+                call_id,
+                output,
+                is_error,
+                timestamp,
+                ..
+            } = turn
+                && !call_id.is_empty()
+            {
+                results_by_id.insert(
+                    call_id.as_str(),
+                    (
+                        output.as_str(),
+                        *is_error,
+                        timestamp.unwrap_or(session.updated_at),
+                    ),
+                );
             }
-            .to_rfc3339();
+        }
 
-            let record = match turn {
-                Turn::User { text, .. } => Some(json!({
-                    "type": "user",
-                    "uuid": uuid,
-                    "parentUuid": parent_uuid,
-                    "sessionId": native_id,
-                    "cwd": session.workdir,
-                    "gitBranch": session.git_branch,
-                    "isSidechain": false,
-                    "userType": "external",
-                    "timestamp": ts,
-                    "version": "2.1.0",
-                    "message": {
-                        "role": "user",
-                        "content": text,
+        let mut parent_uuid: Option<String> = None;
+        let mut consumed_results: BTreeSet<String> = BTreeSet::new();
+        let mut call_seq: usize = 0;
+
+        let push_record = |lines: &mut Vec<String>,
+                           parent_uuid: &mut Option<String>,
+                           uuid: String,
+                           rec: Value|
+         -> Result<()> {
+            lines.push(serde_json::to_string(&rec)?);
+            *parent_uuid = Some(uuid);
+            Ok(())
+        };
+
+        let mut i = 0;
+        while i < session.turns.len() {
+            let turn = &session.turns[i];
+            match turn {
+                Turn::User { text, .. } => {
+                    let uuid = Uuid::new_v4().to_string();
+                    let ts = turn_timestamp(turn, session.updated_at).to_rfc3339();
+                    let rec = json!({
+                        "type": "user",
+                        "uuid": uuid,
+                        "parentUuid": parent_uuid,
+                        "sessionId": native_id,
+                        "cwd": session.workdir,
+                        "gitBranch": session.git_branch,
+                        "isSidechain": false,
+                        "userType": "external",
+                        "timestamp": ts,
+                        "version": "2.1.0",
+                        "message": {
+                            "role": "user",
+                            "content": text,
+                        }
+                    });
+                    push_record(&mut lines, &mut parent_uuid, uuid, rec)?;
+                    i += 1;
+                }
+                Turn::Assistant { .. } | Turn::ToolCall { .. } => {
+                    // Group contiguous assistant text + tool calls into one `assistant` message so
+                    // parallel tool_use blocks are valid for Anthropic's Messages API, followed
+                    // immediately by one `user` message carrying all paired `tool_result` blocks.
+                    let group_ts = turn_timestamp(turn, session.updated_at).to_rfc3339();
+                    let mut assistant_blocks: Vec<Value> = Vec::new();
+                    let mut paired_tool_results: Vec<Value> = Vec::new();
+                    let mut degraded_result_texts: Vec<String> = Vec::new();
+                    let mut result_ts: Option<DateTime<Utc>> = None;
+                    let mut claude_model: Option<&str> = None;
+
+                    while i < session.turns.len() {
+                        match &session.turns[i] {
+                            Turn::Assistant { text, model, .. } => {
+                                if claude_model.is_none()
+                                    && let Some(m) = model.as_deref()
+                                    && m.starts_with("claude-")
+                                {
+                                    claude_model = Some(m);
+                                }
+                                if !text.trim().is_empty() {
+                                    assistant_blocks.push(json!({ "type": "text", "text": text }));
+                                }
+                                i += 1;
+                            }
+                            Turn::ToolCall {
+                                call_id,
+                                tool,
+                                raw_name,
+                                args,
+                                ..
+                            } => {
+                                call_seq += 1;
+                                let matched_result =
+                                    if !call_id.is_empty() && !consumed_results.contains(call_id) {
+                                        results_by_id.get(call_id.as_str()).copied()
+                                    } else {
+                                        None
+                                    };
+
+                                if let Some((mapped, norm_input)) =
+                                    normalize_claude_tool(*tool, args)
+                                    && let Some((out, is_err, rts)) = matched_result
+                                {
+                                    let safe_id = sanitize_tool_use_id(call_id, call_seq);
+                                    assistant_blocks.push(json!({
+                                        "type": "tool_use",
+                                        "id": safe_id,
+                                        "name": mapped,
+                                        "input": norm_input,
+                                    }));
+                                    paired_tool_results.push(json!({
+                                        "type": "tool_result",
+                                        "tool_use_id": safe_id,
+                                        "content": out,
+                                        "is_error": is_err,
+                                    }));
+                                    result_ts = Some(rts);
+                                    consumed_results.insert(call_id.clone());
+                                } else {
+                                    let summary = format!(
+                                        "[Prior harness tool `{raw_name}` called with args: {}]",
+                                        truncate_str(
+                                            &serde_json::to_string(args).unwrap_or_default(),
+                                            300
+                                        )
+                                    );
+                                    assistant_blocks
+                                        .push(json!({ "type": "text", "text": summary }));
+                                    if let Some((out, _, rts)) = matched_result {
+                                        if !out.trim().is_empty() {
+                                            degraded_result_texts.push(format!(
+                                                "[Tool result for `{raw_name}`]: {}",
+                                                truncate_str(out, 1000)
+                                            ));
+                                            result_ts = Some(rts);
+                                        }
+                                        consumed_results.insert(call_id.clone());
+                                    }
+                                }
+                                i += 1;
+                            }
+                            _ => break,
+                        }
                     }
-                })),
-                Turn::Assistant { text, model, .. } => Some(json!({
-                    "type": "assistant",
-                    "uuid": uuid,
-                    "parentUuid": parent_uuid,
-                    "sessionId": native_id,
-                    "cwd": session.workdir,
-                    "gitBranch": session.git_branch,
-                    "isSidechain": false,
-                    "userType": "external",
-                    "timestamp": ts,
-                    "version": "2.1.0",
-                    "message": {
-                        "id": format!("msg_{}", &uuid[..8]),
-                        "type": "message",
-                        "role": "assistant",
-                        "model": model.as_deref().unwrap_or("claude-sonnet-4-6"),
-                        "content": [{ "type": "text", "text": text }],
-                        "stop_reason": "end_turn",
-                    }
-                })),
-                Turn::ToolCall {
-                    call_id,
-                    tool,
-                    raw_name,
-                    args,
-                    ..
-                } => {
-                    if let Some(mapped) = claude_tool_name(*tool) {
-                        Some(json!({
+
+                    if !assistant_blocks.is_empty() {
+                        let asst_uuid = Uuid::new_v4().to_string();
+                        let stop_reason = if !paired_tool_results.is_empty() {
+                            "tool_use"
+                        } else {
+                            "end_turn"
+                        };
+                        let asst_rec = json!({
                             "type": "assistant",
-                            "uuid": uuid,
+                            "uuid": asst_uuid,
                             "parentUuid": parent_uuid,
                             "sessionId": native_id,
                             "cwd": session.workdir,
                             "gitBranch": session.git_branch,
                             "isSidechain": false,
                             "userType": "external",
-                            "timestamp": ts,
+                            "timestamp": group_ts,
                             "version": "2.1.0",
                             "message": {
-                                "id": format!("msg_{}", &uuid[..8]),
+                                "id": format!("msg_{}", &asst_uuid[..8]),
                                 "type": "message",
                                 "role": "assistant",
-                                "model": "claude-sonnet-4-6",
-                                "content": [{
-                                    "type": "tool_use",
-                                    "id": call_id,
-                                    "name": mapped,
-                                    "input": args,
-                                }],
-                                "stop_reason": "tool_use",
+                                "model": claude_model.unwrap_or("claude-sonnet-4-6"),
+                                "content": assistant_blocks,
+                                "stop_reason": stop_reason,
                             }
-                        }))
-                    } else {
-                        // Degrade unknown/harness-specific tools into a safe text summary.
-                        degraded_call_ids.insert(call_id.clone());
-                        let summary = format!(
-                            "[Prior harness tool `{raw_name}` called with args: {}]",
-                            truncate_str(&serde_json::to_string(args).unwrap_or_default(), 300)
-                        );
-                        Some(json!({
-                            "type": "assistant",
-                            "uuid": uuid,
+                        });
+                        push_record(&mut lines, &mut parent_uuid, asst_uuid, asst_rec)?;
+                    }
+
+                    if !paired_tool_results.is_empty() || !degraded_result_texts.is_empty() {
+                        let mut user_blocks = paired_tool_results;
+                        for txt in degraded_result_texts {
+                            user_blocks.push(json!({ "type": "text", "text": txt }));
+                        }
+                        let user_uuid = Uuid::new_v4().to_string();
+                        let rts = result_ts.unwrap_or(session.updated_at).to_rfc3339();
+                        let user_rec = json!({
+                            "type": "user",
+                            "uuid": user_uuid,
                             "parentUuid": parent_uuid,
                             "sessionId": native_id,
                             "cwd": session.workdir,
                             "gitBranch": session.git_branch,
                             "isSidechain": false,
                             "userType": "external",
-                            "timestamp": ts,
+                            "timestamp": rts,
                             "version": "2.1.0",
                             "message": {
-                                "id": format!("msg_{}", &uuid[..8]),
-                                "type": "message",
-                                "role": "assistant",
-                                "model": "claude-sonnet-4-6",
-                                "content": [{ "type": "text", "text": summary }],
-                                "stop_reason": "end_turn",
+                                "role": "user",
+                                "content": user_blocks,
                             }
-                        }))
+                        });
+                        push_record(&mut lines, &mut parent_uuid, user_uuid, user_rec)?;
                     }
                 }
                 Turn::ToolResult {
-                    call_id,
-                    output,
-                    is_error,
-                    ..
+                    call_id, output, ..
                 } => {
-                    if degraded_call_ids.contains(call_id) {
-                        Some(json!({
+                    if !consumed_results.contains(call_id) && !output.trim().is_empty() {
+                        let uuid = Uuid::new_v4().to_string();
+                        let ts = turn_timestamp(turn, session.updated_at).to_rfc3339();
+                        let rec = json!({
                             "type": "user",
                             "uuid": uuid,
                             "parentUuid": parent_uuid,
@@ -455,62 +672,76 @@ impl HarnessAdapter for ClaudeAdapter {
                                 "role": "user",
                                 "content": format!("[Tool result for {call_id}]: {}", truncate_str(output, 1000)),
                             }
-                        }))
-                    } else {
-                        Some(json!({
-                            "type": "user",
-                            "uuid": uuid,
-                            "parentUuid": parent_uuid,
-                            "sessionId": native_id,
-                            "cwd": session.workdir,
-                            "gitBranch": session.git_branch,
-                            "isSidechain": false,
-                            "userType": "external",
-                            "timestamp": ts,
-                            "version": "2.1.0",
-                            "message": {
-                                "role": "user",
-                                "content": [{
-                                    "type": "tool_result",
-                                    "tool_use_id": call_id,
-                                    "content": output,
-                                    "is_error": is_error,
-                                }],
-                            }
-                        }))
+                        });
+                        push_record(&mut lines, &mut parent_uuid, uuid, rec)?;
                     }
+                    i += 1;
                 }
-                Turn::SystemNote { text, .. } => Some(json!({
-                    "type": "user",
-                    "uuid": uuid,
-                    "parentUuid": parent_uuid,
-                    "sessionId": native_id,
-                    "cwd": session.workdir,
-                    "isSidechain": false,
-                    "userType": "external",
-                    "timestamp": ts,
-                    "version": "2.1.0",
-                    "message": {
-                        "role": "user",
-                        "content": format!("[Relay note]: {text}"),
-                    }
-                })),
-                Turn::CompactionSummary { summary, .. } => Some(json!({
-                    "type": "system",
-                    "subtype": "compact_boundary",
-                    "uuid": uuid,
-                    "parentUuid": parent_uuid,
-                    "sessionId": native_id,
-                    "cwd": session.workdir,
-                    "timestamp": ts,
-                    "content": summary,
-                })),
-            };
-
-            if let Some(rec) = record {
-                lines.push(serde_json::to_string(&rec)?);
-                parent_uuid = Some(uuid);
+                Turn::SystemNote { text, .. } => {
+                    let uuid = Uuid::new_v4().to_string();
+                    let ts = turn_timestamp(turn, session.updated_at).to_rfc3339();
+                    let rec = json!({
+                        "type": "user",
+                        "uuid": uuid,
+                        "parentUuid": parent_uuid,
+                        "sessionId": native_id,
+                        "cwd": session.workdir,
+                        "gitBranch": session.git_branch,
+                        "isSidechain": false,
+                        "userType": "external",
+                        "timestamp": ts,
+                        "version": "2.1.0",
+                        "message": {
+                            "role": "user",
+                            "content": format!("[Relay note]: {text}"),
+                        }
+                    });
+                    push_record(&mut lines, &mut parent_uuid, uuid, rec)?;
+                    i += 1;
+                }
+                Turn::CompactionSummary { summary, .. } => {
+                    let uuid = Uuid::new_v4().to_string();
+                    let ts = turn_timestamp(turn, session.updated_at).to_rfc3339();
+                    let rec = json!({
+                        "type": "system",
+                        "subtype": "compact_boundary",
+                        "uuid": uuid,
+                        "parentUuid": parent_uuid,
+                        "sessionId": native_id,
+                        "cwd": session.workdir,
+                        "timestamp": ts,
+                        "content": summary,
+                    });
+                    push_record(&mut lines, &mut parent_uuid, uuid, rec)?;
+                    i += 1;
+                }
             }
+        }
+
+        // Claude Code refuses `--resume <id>` with "No conversation found" when a JSONL contains
+        // only metadata lines and zero user/assistant messages. Ensure at least one user message.
+        if parent_uuid.is_none() {
+            let uuid = Uuid::new_v4().to_string();
+            let rec = json!({
+                "type": "user",
+                "uuid": uuid,
+                "parentUuid": Value::Null,
+                "sessionId": native_id,
+                "cwd": session.workdir,
+                "gitBranch": session.git_branch,
+                "isSidechain": false,
+                "userType": "external",
+                "timestamp": session.updated_at.to_rfc3339(),
+                "version": "2.1.0",
+                "message": {
+                    "role": "user",
+                    "content": format!(
+                        "[Relay resumed session {:?} (origin: {}, no prior turns recorded)]",
+                        session.title, session.origin_harness
+                    ),
+                }
+            });
+            lines.push(serde_json::to_string(&rec)?);
         }
 
         let mut payload = lines.join("\n");

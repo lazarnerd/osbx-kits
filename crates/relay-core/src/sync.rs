@@ -76,7 +76,7 @@ pub fn sync_before_launch(
             "codex" => vec![env.codex_dir().join("AGENTS.md")],
             "gemini" => vec![env.gemini_dir().join("GEMINI.md")],
             "opencode" => vec![env.opencode_config_dir().join("AGENTS.md")],
-            "agy" => vec![env.agy_dir().join("AGENTS.md")],
+            "agy" => vec![env.agy_config_dir().join("AGENTS.md")],
             _ => vec![],
         };
         for target in instr_targets {
@@ -129,7 +129,7 @@ pub fn sync_before_launch(
             "claude" => Some(env.claude_dir().join("skills")),
             "codex" | "opencode" => Some(env.home.join(".agents").join("skills")),
             "gemini" => Some(env.gemini_dir().join("skills")),
-            "agy" => Some(env.agy_dir().join("skills")),
+            "agy" => Some(env.agy_config_dir().join("skills")),
             _ => None,
         };
         if let Some(root) = skill_root {
@@ -168,7 +168,7 @@ pub fn sync_before_launch(
                 report.written_files.push(p);
             }
             "agy" => {
-                let p = env.agy_dir().join("mcp_config.json");
+                let p = env.agy_config_dir().join("mcp_config.json");
                 write_mcp_servers_json(&p, &mcp)?;
                 report.written_files.push(p);
             }

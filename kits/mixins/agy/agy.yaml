@@ -21,7 +21,7 @@ capabilities:
           - oauth2.googleapis.com
           - antigravity.google
   - type: com.docker.sandbox/host-mount@1
-    description: Persisted Antigravity CLI auth and brain directory (until HTTP/2 proxy blind injection is available)
+    description: Persisted Antigravity CLI state, conversations, and brain directory
     config:
-      path: /home/agent/.gemini/antigravity
+      path: /home/agent/.gemini/antigravity-cli
       mode: "0700"
