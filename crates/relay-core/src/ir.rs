@@ -356,12 +356,24 @@ pub fn harness_account_key(harness: &str, account: Option<&str>) -> String {
     }
 }
 
+/// First line of every prompt produced by [`render_handoff_prompt`].
+pub const HANDOFF_HEADER: &str = "# Relay Session Handoff";
+
+/// Whether `text` is a handoff prompt rendered by [`render_handoff_prompt`], optionally wrapped by
+/// the target harness (e.g. Antigravity's `<USER_REQUEST>` envelope).
+pub fn is_handoff_seed(text: &str) -> bool {
+    let body = text.trim_start();
+    let body = body.strip_prefix("<USER_REQUEST>").unwrap_or(body);
+    body.trim_start().starts_with(HANDOFF_HEADER)
+}
+
 /// Render a structured, human- and model-readable handoff prompt from a [`CanonicalSession`]
 /// and relevant memories. Used for harnesses whose native session store cannot be written
 /// directly (e.g., daemon-managed stores like `agy`) or as a universal fallback.
 pub fn render_handoff_prompt(session: &CanonicalSession, memories: &[MemoryEntry]) -> String {
     let mut out = String::new();
-    out.push_str("# Relay Session Handoff\n\n");
+    out.push_str(HANDOFF_HEADER);
+    out.push_str("\n\n");
     out.push_str(&format!("- **Session ID:** `{}`\n", session.id));
     out.push_str(&format!("- **Title:** {}\n", session.title));
     out.push_str(&format!("- **Workspace:** `{}`\n", session.workdir));

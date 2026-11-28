@@ -429,6 +429,7 @@ pub fn ingest_native(
     if let Some(existing_id) = existing_session_id
         && let Ok(prev) = store.load_session(existing_id)
     {
+        splice_handoff_seed(&mut imported.turns, &prev.turns);
         imported.id = prev.id;
         if !prev.title.trim().is_empty() && !prev.title.starts_with("New ") {
             imported.title = prev.title;
@@ -459,6 +460,24 @@ pub fn ingest_native(
 
     store.save_session(&imported)?;
     Ok(imported)
+}
+
+/// A handoff-seeded launch records the rendered Markdown as the harness's first user prompt.
+/// Replace that seed (and anything before it) with the prior canonical turns it was rendered
+/// from, so re-ingesting the harness's transcript never collapses history into one Markdown blob.
+fn splice_handoff_seed(turns: &mut Vec<crate::ir::Turn>, prior: &[crate::ir::Turn]) {
+    use crate::ir::{Turn, is_handoff_seed};
+    if prior.is_empty() {
+        return;
+    }
+    let Some(seed) = turns
+        .iter()
+        .position(|t| matches!(t, Turn::User { .. }))
+        .filter(|&i| matches!(&turns[i], Turn::User { text, .. } if is_handoff_seed(text)))
+    else {
+        return;
+    };
+    turns.splice(..=seed, prior.iter().cloned());
 }
 
 /// Derive a short fallback title from the first user prompt.

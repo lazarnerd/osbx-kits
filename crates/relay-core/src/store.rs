@@ -33,6 +33,10 @@ pub struct RelayStore {
 
 impl RelayStore {
     /// Open or initialize the store at `root`.
+    ///
+    /// On a fresh store (no `accounts.json` yet), any pre-seeded `accounts/<harness>/<name>/`
+    /// directories (such as OAuth credential files written on boot by `osbx`) are auto-registered
+    /// in `accounts.json` so subscriptions survive resetting `$RELAY_HOME`.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
         fs::create_dir_all(root.join("sessions"))?;
@@ -41,7 +45,54 @@ impl RelayStore {
         fs::create_dir_all(root.join("instructions").join("projects"))?;
         fs::create_dir_all(root.join("skills"))?;
         fs::create_dir_all(root.join("accounts"))?;
-        Ok(Self { root })
+        let store = Self { root };
+        store.discover_preseeded_accounts()?;
+        Ok(store)
+    }
+
+    fn discover_preseeded_accounts(&self) -> Result<()> {
+        let accounts_file = self.root.join("accounts.json");
+        if accounts_file.is_file() {
+            return Ok(());
+        }
+        let accounts_root = self.root.join("accounts");
+        if !accounts_root.is_dir() {
+            return Ok(());
+        }
+        let mut discovered = Vec::new();
+        for h_entry in fs::read_dir(&accounts_root)? {
+            let h_entry = h_entry?;
+            if !h_entry.file_type()?.is_dir() {
+                continue;
+            }
+            let harness = h_entry.file_name().to_string_lossy().into_owned();
+            let mut names = Vec::new();
+            for a_entry in fs::read_dir(h_entry.path())? {
+                let a_entry = a_entry?;
+                if !a_entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let name = a_entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with('.') {
+                    names.push((name, a_entry.path()));
+                }
+            }
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            for (idx, (name, dir)) in names.into_iter().enumerate() {
+                discovered.push(AccountProfile {
+                    name,
+                    harness: harness.clone(),
+                    label: String::new(),
+                    config_dir: Some(dir),
+                    env: std::collections::BTreeMap::new(),
+                    is_default: idx == 0,
+                });
+            }
+        }
+        if !discovered.is_empty() {
+            self.write_accounts(&discovered)?;
+        }
+        Ok(())
     }
 
     /// Resolve the default store root (`$RELAY_HOME`, else `$XDG_DATA_HOME/relay`,

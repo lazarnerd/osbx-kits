@@ -97,8 +97,8 @@ pub fn builtin_manifests() -> Vec<HarnessManifest> {
             adapter: "agy".into(),
             binary: "agy".into(),
             default_args: Vec::new(),
-            description: "Google Antigravity CLI (handoff-seed cross-resume)".into(),
-            native_export: false,
+            description: "Google Antigravity CLI".into(),
+            native_export: true,
         },
     ]
 }

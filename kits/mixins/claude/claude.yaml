@@ -40,6 +40,15 @@ capabilities:
         sentinels:
           accessToken: proxy-managed-anthropic-access
           refreshToken: proxy-managed-anthropic-refresh
+        credentialFile:
+          path: ~/.claude/.credentials.json
+          accountPath: ~/.local/share/relay/accounts/claude/{{.Account}}/.credentials.json
+          structure:
+            claudeAiOauth:
+              accessToken: "{{.AccessToken}}"
+              refreshToken: "{{.RefreshToken}}"
+              expiresAt: "{{.ExpiresAt}}"
+              scopes: "{{.Scopes}}"
   - type: com.docker.sandbox/volume@1
     description: Per-sandbox Claude Code runtime state
     config:

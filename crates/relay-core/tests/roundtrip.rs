@@ -217,20 +217,31 @@ fn cross_harness_roundtrip_claude_codex_gemini_opencode_agy() {
         ingest_native(&store, "opencode", None, &oc_path, Some(&relay_id), None).unwrap();
     assert_eq!(session.last_harness, "opencode");
 
-    // 5. Compile OpenCode -> Antigravity CLI (handoff-seed mode).
+    // 5. Compile OpenCode -> Antigravity CLI (native SQLite trajectory DB + `--conversation <id>`).
     let agy_spec = prepare_resume(&store, &mut session, "agy", "agy", &env).unwrap();
     assert!(!agy_spec.lossless_native);
-    assert_eq!(
-        agy_spec.args.first().map(String::as_str),
-        Some("--prompt-interactive")
-    );
-    assert_eq!(agy_spec.args.len(), 2);
-    assert!(agy_spec.args[1].contains("Fix virtio-fs mount race"));
-    let handoff_path = agy_spec.handoff_file.unwrap();
-    assert!(handoff_path.is_file());
-    let handoff = fs::read_to_string(&handoff_path).unwrap();
-    assert!(handoff.contains("Fix virtio-fs mount race"));
-    assert!(handoff.contains("I found the race condition."));
+    let agy_id = agy_spec
+        .native_session_id
+        .clone()
+        .expect("native agy conversation id");
+    assert_eq!(agy_spec.args, vec!["--conversation", agy_id.as_str()]);
+    let agy_db = agy_spec.native_path.expect("native agy sqlite db path");
+    assert!(agy_db.is_file());
+    assert_eq!(agy_db.extension().and_then(|e| e.to_str()), Some("db"));
+
+    // Re-import the native Antigravity SQLite DB back into canonical IR and verify all turns survive.
+    let reimported = ingest_native(&store, "agy", None, &agy_db, Some(&relay_id), None).unwrap();
+    assert_eq!(reimported.id, relay_id);
+    assert_eq!(reimported.title, "Fix virtio-fs mount race");
+    assert_eq!(reimported.last_harness, "agy");
+    assert!(reimported.turns.iter().any(|t| matches!(
+        t,
+        Turn::User { text, .. } if text.contains("Check the mount startup logic in main.rs")
+    )));
+    assert!(reimported.turns.iter().any(|t| matches!(
+        t,
+        Turn::Assistant { text, .. } if text.contains("I found the race condition.")
+    )));
 }
 
 #[test]
@@ -609,4 +620,114 @@ fn manifest_discovery_loads_mixin_harnesses_d_overrides() {
         relay_core::adapters::with_proxy_user("http://old@127.0.0.1:3128", "personal").as_deref(),
         Some("http://personal@127.0.0.1:3128")
     );
+}
+
+#[test]
+fn fresh_store_auto_discovers_osbx_preseeded_oauth_accounts() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("relay");
+    let seeded_dir = root.join("accounts").join("claude").join("personal");
+    fs::create_dir_all(&seeded_dir).unwrap();
+    fs::write(
+        seeded_dir.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"proxy-managed-anthropic-access"}}"#,
+    )
+    .unwrap();
+
+    // Opening a fresh store with pre-seeded account dirs auto-registers them in `accounts.json`.
+    let store = RelayStore::open(&root).unwrap();
+    let accounts = store.list_accounts(Some("claude")).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].name, "personal");
+    assert!(accounts[0].is_default);
+
+    // Explicitly removing the account (without purging the dir) must not be resurrected on reopen.
+    assert!(store.delete_account("claude", "personal", false).unwrap());
+    let reopened = RelayStore::open(&root).unwrap();
+    assert!(reopened.list_accounts(Some("claude")).unwrap().is_empty());
+}
+
+fn has_user(turns: &[Turn], needle: &str) -> bool {
+    turns
+        .iter()
+        .any(|t| matches!(t, Turn::User { text, .. } if text.contains(needle)))
+}
+
+fn has_assistant(turns: &[Turn], needle: &str) -> bool {
+    turns
+        .iter()
+        .any(|t| matches!(t, Turn::Assistant { text, .. } if text.contains(needle)))
+}
+
+#[test]
+fn handoff_seeded_transcript_reingest_keeps_prior_turns() {
+    let tmp = tempdir().unwrap();
+    let store = RelayStore::open(tmp.path().join("relay")).unwrap();
+    let claude_file = tmp
+        .path()
+        .join("11111111-2222-3333-4444-555555555555.jsonl");
+    fs::write(&claude_file, SAMPLE_CLAUDE_JSONL).unwrap();
+    let session = ingest_native(&store, "claude", None, &claude_file, None, None).unwrap();
+    let prior_len = session.turns.len();
+
+    // An older relay launched `agy --prompt-interactive "<handoff markdown>"`; agy logs that
+    // Markdown as its first user input.
+    let brain = tmp.path().join("brain").join("conv-seeded");
+    let logs = brain.join(".system_generated").join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let seed = serde_json::to_string(&format!(
+        "<USER_REQUEST>\n{}\n</USER_REQUEST>",
+        relay_core::ir::render_handoff_prompt(&session, &[])
+    ))
+    .unwrap();
+    fs::write(
+        logs.join("transcript.jsonl"),
+        format!(
+            "{{\"role\":\"user\",\"content\":{seed},\"timestamp\":\"2026-11-28T12:00:00Z\"}}\n\
+             {{\"role\":\"user\",\"content\":\"Now add a regression test\",\"timestamp\":\"2026-11-28T12:01:00Z\"}}\n\
+             {{\"role\":\"assistant\",\"content\":\"Added the test.\",\"timestamp\":\"2026-11-28T12:01:05Z\"}}\n"
+        ),
+    )
+    .unwrap();
+
+    let merged = ingest_native(&store, "agy", None, &brain, Some(&session.id), None).unwrap();
+    assert!(
+        !has_user(&merged.turns, relay_core::ir::HANDOFF_HEADER),
+        "handoff seed must not replace canonical history"
+    );
+    assert!(has_user(&merged.turns, "Check the mount startup logic"));
+    assert!(has_assistant(&merged.turns, "I found the race condition."));
+    assert!(has_user(&merged.turns, "Now add a regression test"));
+    assert!(has_assistant(&merged.turns, "Added the test."));
+    assert_eq!(merged.turns.len(), prior_len + 2);
+}
+
+#[test]
+fn agy_brain_dir_ingest_after_native_resume_keeps_exported_history() {
+    let tmp = tempdir().unwrap();
+    let store = RelayStore::open(tmp.path().join("relay")).unwrap();
+    let home = tmp.path().join("home");
+    let env = HarnessEnv::system(&home);
+    let claude_file = tmp
+        .path()
+        .join("11111111-2222-3333-4444-555555555555.jsonl");
+    fs::write(&claude_file, SAMPLE_CLAUDE_JSONL).unwrap();
+    let mut session = ingest_native(&store, "claude", None, &claude_file, None, None).unwrap();
+
+    let spec = prepare_resume(&store, &mut session, "agy", "agy", &env).unwrap();
+    let conv_id = spec.native_session_id.unwrap();
+
+    // `agy --conversation <id>` only logs the steps appended during that run to brain/.
+    let brain = env.agy_dir().join("brain").join(&conv_id);
+    let logs = brain.join(".system_generated").join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("transcript_full.jsonl"),
+        "{\"step_index\":7,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-28T12:00:00Z\",\"content\":\"<USER_REQUEST>\\nWhat next?\\n</USER_REQUEST>\"}\n",
+    )
+    .unwrap();
+
+    let merged = ingest_native(&store, "agy", None, &brain, Some(&session.id), None).unwrap();
+    assert!(has_user(&merged.turns, "Check the mount startup logic"));
+    assert!(has_assistant(&merged.turns, "I found the race condition."));
 }

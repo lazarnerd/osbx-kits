@@ -14,7 +14,7 @@ Portable coding-agent environments for [`osbx`](https://github.com/lazarnerd/osb
 2. **Cross-harness resume (`A → B`):** compiles `sessions/<id>/session.json` into harness `B`'s native session format:
    - Strips provider-bound signed/encrypted reasoning blocks (`thinking` signatures, `redacted_thinking`, `encrypted_content`, `thoughtSignature`).
    - Maps core tools (`read_file`, `edit_file`, `write_file`, `shell`, `search`, `web`) into `B`'s native tool schema and degrades unknown tools into safe text summaries.
-   - For daemon-managed harnesses without synthetic native file import (`agy`), writes a compiled Markdown handoff prompt + synced memories/instructions/skills/MCP config and launches in handoff-seed mode.
+   - For Antigravity CLI (`agy`), compiles turns into a native SQLite trajectory database (`~/.gemini/antigravity-cli/conversations/<id>.db`) and resumes with `agy --conversation <id>`.
 
 ## Quick Start
 
