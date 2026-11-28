@@ -1,0 +1,38 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Claude Code Harness Mixin
+description: Installs Anthropic Claude Code into /opt/harnesses/claude with relay discovery manifest and blind API key injection
+licenses: [Apache-2.0]
+kind: mixin
+version: 0.1.0
+dockerfile: claude.dockerfile
+provides:
+  - claude@0.1.0
+integrates:
+  - relay
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow Anthropic API and Claude endpoints
+    config:
+      runtime:
+        allow:
+          - api.anthropic.com
+          - console.anthropic.com
+          - platform.claude.com
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Blind proxy-side Anthropic API key injection
+    config:
+      service: anthropic
+      phase: runtime
+      apiKey:
+        name: ANTHROPIC_API_KEY
+        inject:
+          - domain: api.anthropic.com
+            header: x-api-key
+            format: "%s"
+  - type: com.docker.sandbox/volume@1
+    description: Per-sandbox Claude Code runtime state
+    config:
+      path: /home/agent/.claude
+      mode: "0700"

@@ -1,0 +1,6 @@
+target/
+.git/
+.github/
+osbx-compose.override.yml
+osbx-compose.override.yaml
+*.swp

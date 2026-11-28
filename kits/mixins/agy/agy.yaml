@@ -1,0 +1,27 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Antigravity CLI (agy) Harness Mixin
+description: Installs Google Antigravity CLI into /opt/harnesses/agy with relay discovery manifest and persisted host state
+licenses: [Apache-2.0]
+kind: mixin
+version: 0.1.0
+dockerfile: agy.dockerfile
+provides:
+  - agy@0.1.0
+integrates:
+  - relay
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow Google Antigravity API and auth endpoints
+    config:
+      runtime:
+        allow:
+          - "*.googleapis.com"
+          - accounts.google.com
+          - oauth2.googleapis.com
+          - antigravity.google
+  - type: com.docker.sandbox/host-mount@1
+    description: Persisted Antigravity CLI auth and brain directory (until HTTP/2 proxy blind injection is available)
+    config:
+      path: /home/agent/.gemini/antigravity
+      mode: "0700"

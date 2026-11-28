@@ -1,0 +1,23 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Relay Session Manager Workload
+description: Base Ubuntu 24.04 development workload booting the `relay` cross-harness TUI session manager
+licenses: [Apache-2.0]
+kind: workload
+version: 0.1.0
+dockerfile: relay.dockerfile
+provides:
+  - relay@0.1.0
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+    description: Standard sbx@1 agent environment (BASH_ENV, SANDBOX_NAME, WORKSPACE_DIR)
+  - type: com.docker.sandbox/host-mount@1
+    description: Persistent canonical relay store (sessions, raw snapshots, memories, skills, instructions, MCP)
+    config:
+      path: /home/agent/.local/share/relay
+      mode: "0700"
+  - type: com.docker.sandbox/resources@1
+    description: Recommended floor for running multiple coding harnesses
+    config:
+      cpu: 2
+      memory: 4GiB

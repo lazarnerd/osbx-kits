@@ -1,0 +1,46 @@
+# Compose the `relay` workload kit with any combination of coding-harness mixin kits.
+#
+# 1. Validate offline:
+#      osbx compose plan
+#
+# 2. Launch and attach to the `relay` TUI session manager (pulls images from GHCR):
+#      osbx compose up
+#
+#    Or test locally built images (`./scripts/build-kits.sh`):
+#      osbx compose --arg registry=localhost/osbx-kits --arg tag=0.1.0 up
+
+version: "1"
+name: relay
+
+args:
+  registry:
+    description: "OCI image prefix where the relay workload and harness mixin kits live"
+    default: "ghcr.io/lazarnerd/osbx-kits"
+  tag:
+    description: "Image tag for workload and mixin kits (e.g. `latest` or `0.1.0`)"
+    default: "latest"
+  workspace_mode:
+    description: "Workspace mount mode (`direct` or `clone`)"
+    default: direct
+    enum: [direct, clone]
+
+sandboxes:
+  relay:
+    agent: relay
+    cpus: 4
+    memory: 8G
+    disk: 40G
+    workspace:
+      path: "${OSBX_PROJECT_DIR}"
+      mode: "${workspace_mode}"
+    kits:
+      - source: "${registry}/relay:${tag}"
+      - source: "${registry}/claude:${tag}"
+      - source: "${registry}/codex:${tag}"
+      - source: "${registry}/gemini:${tag}"
+      - source: "${registry}/opencode:${tag}"
+      - source: "${registry}/agy:${tag}"
+    firewall:
+      default: balanced
+      deny:
+        - "169.254.169.254"

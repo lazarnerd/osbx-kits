@@ -1,0 +1,7 @@
+id: opencode
+display_name: OpenCode
+adapter: opencode
+binary: /opt/harnesses/opencode/node_modules/.bin/opencode
+default_args: []
+description: OpenCode multi-provider coding harness
+native_export: true

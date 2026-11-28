@@ -1,0 +1,7 @@
+id: codex
+display_name: Codex CLI
+adapter: codex
+binary: /opt/harnesses/codex/node_modules/.bin/codex
+default_args: []
+description: OpenAI Codex coding harness
+native_export: true

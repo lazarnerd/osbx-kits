@@ -1,0 +1,116 @@
+name: Publish Kits to GHCR
+
+on:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  pull_request:
+    branches: [master, main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "kits/**"
+      - ".github/workflows/publish-kits.yml"
+  workflow_dispatch:
+    inputs:
+      kit:
+        description: "Single kit to build (leave empty for all kits)"
+        required: false
+        default: ""
+        type: choice
+        options:
+          - ""
+          - relay
+          - claude
+          - codex
+          - gemini
+          - opencode
+          - agy
+
+concurrency:
+  group: publish-kits-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-and-push:
+    name: Build kit (${{ matrix.kit }})
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kit: relay
+            dockerfile: kits/workload/relay/relay.dockerfile
+            description: "Relay cross-harness TUI session manager workload kit for osbx"
+          - kit: claude
+            dockerfile: kits/mixins/claude/claude.dockerfile
+            description: "Anthropic Claude Code harness mixin kit for osbx"
+          - kit: codex
+            dockerfile: kits/mixins/codex/codex.dockerfile
+            description: "OpenAI Codex CLI harness mixin kit for osbx"
+          - kit: gemini
+            dockerfile: kits/mixins/gemini/gemini.dockerfile
+            description: "Google Gemini CLI harness mixin kit for osbx"
+          - kit: opencode
+            dockerfile: kits/mixins/opencode/opencode.dockerfile
+            description: "OpenCode harness mixin kit for osbx"
+          - kit: agy
+            dockerfile: kits/mixins/agy/agy.dockerfile
+            description: "Google Antigravity CLI (agy) harness mixin kit for osbx"
+    if: ${{ inputs.kit == '' || inputs.kit == matrix.kit }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase image name
+        id: repo
+        run: |
+          owner_repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${REGISTRY}/${owner_repo}/${{ matrix.kit }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags & OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.repo.outputs.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Build and push kit image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ${{ matrix.kit == 'agy' && vars.AGY_INSTALL_CMD != '' && format('AGY_INSTALL_CMD={0}', vars.AGY_INSTALL_CMD) || '' }}
+          cache-from: type=gha,scope=${{ matrix.kit }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.kit }}

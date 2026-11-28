@@ -1,0 +1,7 @@
+id: claude
+display_name: Claude Code
+adapter: claude
+binary: /opt/harnesses/claude/node_modules/.bin/claude
+default_args: []
+description: Anthropic Claude Code CLI
+native_export: true

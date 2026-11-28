@@ -1,0 +1,7 @@
+id: agy
+display_name: Antigravity CLI
+adapter: agy
+binary: /opt/harnesses/agy/bin/agy
+default_args: []
+description: Google Antigravity CLI (handoff-seed cross-harness resume)
+native_export: false

@@ -1,0 +1,38 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Codex CLI Harness Mixin
+description: Installs OpenAI Codex CLI into /opt/harnesses/codex with relay discovery manifest and blind API key injection
+licenses: [Apache-2.0]
+kind: mixin
+version: 0.1.0
+dockerfile: codex.dockerfile
+provides:
+  - codex@0.1.0
+integrates:
+  - relay
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow OpenAI API endpoints
+    config:
+      runtime:
+        allow:
+          - api.openai.com
+          - auth.openai.com
+          - chatgpt.com
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Blind proxy-side OpenAI API key injection
+    config:
+      service: openai
+      phase: runtime
+      apiKey:
+        name: OPENAI_API_KEY
+        inject:
+          - domain: api.openai.com
+            header: Authorization
+            format: "Bearer %s"
+  - type: com.docker.sandbox/volume@1
+    description: Per-sandbox Codex CLI runtime state
+    config:
+      path: /home/agent/.codex
+      mode: "0700"
