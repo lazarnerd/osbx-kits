@@ -126,3 +126,220 @@ fn relay_cli_accounts_and_session_flow() {
     let ls_after = run(&["list", "--json"]);
     assert_eq!(String::from_utf8_lossy(&ls_after.stdout).trim(), "[]");
 }
+
+#[cfg(unix)]
+#[test]
+fn relay_cli_bidirectional_claude_and_agy_resume_and_failure_rollback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().unwrap();
+    let store = tmp.path().join("store");
+    let home = tmp.path().join("home");
+    let workdir = tmp.path().join("workspace");
+    let manifests = tmp.path().join("harnesses.d");
+    let fake_bin = tmp.path().join("bin");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&manifests).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+
+    // Fake `agy` binary:
+    // - Requires `--prompt-interactive <prompt>` (or `--conversation <id>` or no args for `new`)
+    //   and exits with code 2 on bare positional args, matching real `agy` CLI behavior.
+    // - When `FAKE_AGY_FAIL=1`, exits with code 2 without creating any conversation.
+    // - Otherwise writes a real Antigravity CLI `transcript_full.jsonl` under
+    //   `$HOME/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/`.
+    let fake_agy = fake_bin.join("agy");
+    fs::write(
+        &fake_agy,
+        r#"#!/bin/sh
+set -eu
+if [ "${FAKE_AGY_FAIL:-0}" = "1" ]; then
+  echo "simulated agy failure" >&2
+  exit 2
+fi
+PROMPT=""
+CONV_ID=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --prompt-interactive|-i)
+      PROMPT="$2"
+      shift 2
+      ;;
+    --conversation|-r|--resume)
+      CONV_ID="$2"
+      shift 2
+      ;;
+    *)
+      echo "Error: unexpected argument \"$1\"." >&2
+      exit 2
+      ;;
+  esac
+done
+if [ -z "$CONV_ID" ]; then
+  CONV_ID="${FAKE_AGY_CONV_ID:-agy-conv-0001}"
+fi
+if [ -z "$PROMPT" ]; then
+  PROMPT="What crates are in osbx?"
+fi
+BRAIN="$HOME/.gemini/antigravity-cli/brain/$CONV_ID/.system_generated/logs"
+mkdir -p "$BRAIN" "$HOME/.gemini/antigravity-cli/cache"
+printf '{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-28T22:00:00Z","content":"<USER_REQUEST>\\n%s\\n</USER_REQUEST>"}\n' \
+  "$(printf '%s' "$PROMPT" | head -n 1 | sed 's/"/\\"/g')" > "$BRAIN/transcript_full.jsonl"
+printf '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-28T22:00:02Z","model":"gemini-4-neon-high","content":"Reply from fake agy."}\n' >> "$BRAIN/transcript_full.jsonl"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Fake `claude` binary: verifies `--resume <id>` points to an existing JSONL with at least one
+    // user message, and appends a follow-up assistant turn.
+    let fake_claude = fake_bin.join("claude");
+    fs::write(
+        &fake_claude,
+        r#"#!/bin/sh
+set -eu
+RESUME_ID=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --resume|-r)
+      RESUME_ID="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [ -z "$RESUME_ID" ]; then
+  echo "missing --resume" >&2
+  exit 1
+fi
+FILE=$(find "$CLAUDE_CONFIG_DIR/projects" -name "$RESUME_ID.jsonl" | head -n 1)
+if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
+  echo "No conversation found with session ID: $RESUME_ID" >&2
+  exit 1
+fi
+if ! grep -q '"type":"user"' "$FILE"; then
+  echo "No user turns in $FILE" >&2
+  exit 1
+fi
+printf '{"type":"assistant","uuid":"a-resumed","sessionId":"%s","cwd":"%s","timestamp":"2026-11-28T22:05:00Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Continued in fake claude."}]}}\n' "$RESUME_ID" "$(pwd)" >> "$FILE"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    fs::write(
+        manifests.join("agy.yaml"),
+        format!(
+            "id: agy\ndisplay_name: Antigravity CLI\nadapter: agy\nbinary: {}\nnative_export: false\n",
+            fake_agy.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        manifests.join("claude.yaml"),
+        format!(
+            "id: claude\ndisplay_name: Claude Code\nadapter: claude\nbinary: {}\nnative_export: true\n",
+            fake_claude.display()
+        ),
+    )
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_relay");
+    let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+        let mut cmd = Command::new(bin);
+        cmd.env("HOME", &home)
+            .env("RELAY_MANIFEST_DIR", &manifests)
+            .arg("--store")
+            .arg(&store)
+            .arg("--workdir")
+            .arg(&workdir)
+            .args(args);
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("spawn relay")
+    };
+
+    assert!(
+        run(&["accounts", "add", "agy", "personal", "--default"], &[])
+            .status
+            .success()
+    );
+    assert!(
+        run(&["accounts", "add", "claude", "personal", "--default"], &[])
+            .status
+            .success()
+    );
+
+    // Direction A: Start new session in `agy:personal`, then resume it in `claude:personal`.
+    let new_agy = run(
+        &["new", "agy", "--account", "personal"],
+        &[("FAKE_AGY_CONV_ID", "conv-from-agy-1")],
+    );
+    assert!(
+        new_agy.status.success(),
+        "new agy failed: {}",
+        String::from_utf8_lossy(&new_agy.stderr)
+    );
+    let sessions: Vec<serde_json::Value> =
+        serde_json::from_slice(&run(&["list", "--json"], &[]).stdout).unwrap();
+    assert_eq!(sessions.len(), 1);
+    let sid = sessions[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(sessions[0]["title"], "What crates are in osbx?");
+    assert_eq!(sessions[0]["turns"].as_array().unwrap().len(), 2);
+
+    // Resume `agy` -> `claude`.
+    let res_claude = run(
+        &["resume", &sid, "--harness", "claude", "-a", "personal"],
+        &[],
+    );
+    assert!(
+        res_claude.status.success(),
+        "agy -> claude failed: {}",
+        String::from_utf8_lossy(&res_claude.stderr)
+    );
+    let sessions: Vec<serde_json::Value> =
+        serde_json::from_slice(&run(&["list", "--json"], &[]).stdout).unwrap();
+    assert_eq!(sessions[0]["last_harness"], "claude");
+    assert!(
+        sessions[0]["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["text"].as_str() == Some("Continued in fake claude."))
+    );
+
+    // Direction B (failure rollback): If `agy` exits with code 2 without creating a session,
+    // `last_harness` must roll back to `claude` instead of leaving `session.json` corrupted.
+    let res_agy_fail = run(
+        &["resume", &sid, "--harness", "agy", "-a", "personal"],
+        &[("FAKE_AGY_FAIL", "1")],
+    );
+    assert_eq!(res_agy_fail.status.code(), Some(2));
+    let sessions: Vec<serde_json::Value> =
+        serde_json::from_slice(&run(&["list", "--json"], &[]).stdout).unwrap();
+    assert_eq!(sessions[0]["last_harness"], "claude");
+
+    // Direction B (success): Resume `claude` -> `agy` via `--prompt-interactive` succeeds and
+    // ingests the new `agy` conversation.
+    let res_agy_ok = run(
+        &["resume", &sid, "--harness", "agy", "-a", "personal"],
+        &[("FAKE_AGY_CONV_ID", "conv-from-claude-2")],
+    );
+    assert!(
+        res_agy_ok.status.success(),
+        "claude -> agy failed: {}",
+        String::from_utf8_lossy(&res_agy_ok.stderr)
+    );
+    let sessions: Vec<serde_json::Value> =
+        serde_json::from_slice(&run(&["list", "--json"], &[]).stdout).unwrap();
+    assert_eq!(sessions[0]["last_harness"], "agy");
+    assert_eq!(sessions[0]["title"], "What crates are in osbx?");
+    assert_eq!(
+        sessions[0]["native_ids"]["agy@personal"].as_str(),
+        Some("conv-from-claude-2")
+    );
+}

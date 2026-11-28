@@ -102,11 +102,36 @@ impl HarnessEnv {
         }
     }
 
-    /// Effective Antigravity CLI state directory (`~/.gemini/antigravity` or account dir).
+    /// Effective Antigravity CLI state directory (`~/.gemini/antigravity-cli`).
+    ///
+    /// Note: `agy` CLI uses `$XDG_CONFIG_HOME/antigravity/` only for credential scoping;
+    /// conversations, `brain/` transcripts, and `cache/last_conversations.json` always live
+    /// under `~/.gemini/antigravity-cli/`.
     pub fn agy_dir(&self) -> PathBuf {
-        self.config_dir
-            .clone()
-            .unwrap_or_else(|| self.home.join(".gemini").join("antigravity"))
+        self.home.join(".gemini").join("antigravity-cli")
+    }
+
+    /// Effective Antigravity global customizations directory (`~/.gemini/config`), where `agy`
+    /// discovers global `AGENTS.md`, `skills/`, and `mcp_config.json`.
+    pub fn agy_config_dir(&self) -> PathBuf {
+        self.home.join(".gemini").join("config")
+    }
+
+    /// Candidate Antigravity state directories in priority order:
+    /// 1. `~/.gemini/antigravity-cli` (`agy` CLI)
+    /// 2. `~/.gemini/antigravity` (Antigravity Desktop / IDE)
+    /// 3. Account `config_dir` (if configured, for tests or custom overrides)
+    pub fn agy_state_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            self.home.join(".gemini").join("antigravity-cli"),
+            self.home.join(".gemini").join("antigravity"),
+        ];
+        if let Some(cfg) = &self.config_dir
+            && !dirs.contains(cfg)
+        {
+            dirs.push(cfg.clone());
+        }
+        dirs
     }
 
     /// Environment variables to inject into the spawned harness subprocess so it authenticates
