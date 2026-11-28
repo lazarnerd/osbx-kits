@@ -27,6 +27,7 @@ on:
           - gemini
           - opencode
           - agy
+          - gh
 
 concurrency:
   group: publish-kits-${{ github.ref }}
@@ -53,7 +54,8 @@ jobs:
             {"kit":"codex","dockerfile":"kits/mixins/codex/codex.dockerfile","description":"OpenAI Codex CLI harness mixin kit for osbx"},
             {"kit":"gemini","dockerfile":"kits/mixins/gemini/gemini.dockerfile","description":"Google Gemini CLI harness mixin kit for osbx"},
             {"kit":"opencode","dockerfile":"kits/mixins/opencode/opencode.dockerfile","description":"OpenCode harness mixin kit for osbx"},
-            {"kit":"agy","dockerfile":"kits/mixins/agy/agy.dockerfile","description":"Google Antigravity CLI (agy) harness mixin kit for osbx"}
+            {"kit":"agy","dockerfile":"kits/mixins/agy/agy.dockerfile","description":"Google Antigravity CLI (agy) harness mixin kit for osbx"},
+            {"kit":"gh","dockerfile":"kits/mixins/gh/gh.dockerfile","description":"GitHub CLI (gh) mixin kit for osbx"}
           ]'
           if [ "$SELECTED" = "all" ] || [ -z "$SELECTED" ]; then
             filtered=$(printf '%s' "$all" | jq -c '{include: .}')

@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "${#TARGETS[@]}" -eq 0 ]; then
-  TARGETS=(relay claude codex gemini opencode agy)
+  TARGETS=(relay claude codex gemini opencode agy gh)
 fi
 
 cd "$ROOT"
