@@ -621,3 +621,28 @@ fn manifest_discovery_loads_mixin_harnesses_d_overrides() {
         Some("http://personal@127.0.0.1:3128")
     );
 }
+
+#[test]
+fn fresh_store_auto_discovers_osbx_preseeded_oauth_accounts() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("relay");
+    let seeded_dir = root.join("accounts").join("claude").join("personal");
+    fs::create_dir_all(&seeded_dir).unwrap();
+    fs::write(
+        seeded_dir.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"proxy-managed-anthropic-access"}}"#,
+    )
+    .unwrap();
+
+    // Opening a fresh store with pre-seeded account dirs auto-registers them in `accounts.json`.
+    let store = RelayStore::open(&root).unwrap();
+    let accounts = store.list_accounts(Some("claude")).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].name, "personal");
+    assert!(accounts[0].is_default);
+
+    // Explicitly removing the account (without purging the dir) must not be resurrected on reopen.
+    assert!(store.delete_account("claude", "personal", false).unwrap());
+    let reopened = RelayStore::open(&root).unwrap();
+    assert!(reopened.list_accounts(Some("claude")).unwrap().is_empty());
+}
