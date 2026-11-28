@@ -1,0 +1,39 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: GitHub CLI (gh) Mixin
+description: Installs the official GitHub CLI (gh) into /usr/local/bin/gh with GitHub network policy and blind GH_TOKEN credential injection
+licenses: [Apache-2.0]
+kind: mixin
+version: 0.1.0
+dockerfile: gh.dockerfile
+provides:
+  - gh@0.1.0
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow GitHub API, web, and release asset endpoints
+    config:
+      runtime:
+        allow:
+          - api.github.com
+          - github.com
+          - uploads.github.com
+          - objects.githubusercontent.com
+          - release-assets.githubusercontent.com
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Blind proxy-side GitHub token injection for gh CLI
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GH_TOKEN
+        inject:
+          - domain: api.github.com
+            header: Authorization
+            format: "Bearer %s"
+          - domain: github.com
+            header: Authorization
+            format: "Bearer %s"
+          - domain: uploads.github.com
+            header: Authorization
+            format: "Bearer %s"
