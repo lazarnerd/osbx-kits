@@ -24,6 +24,15 @@ args:
     default: direct
     enum: [direct, clone]
 
+# Host-owned credential / subscription slots (real tokens stay on the host in `$OSBX_HOME/secrets`,
+# never inside the sandbox). `osbx compose plan` shows every slot granted to each sandbox.
+secrets:
+  anthropic:personal: {}
+  anthropic:work: {}
+  openai: {}
+  gemini: {}
+  openrouter: {}
+
 sandboxes:
   relay:
     agent: relay
@@ -36,10 +45,18 @@ sandboxes:
     kits:
       - source: "${registry}/relay:${tag}"
       - source: "${registry}/claude:${tag}"
-      - source: "${registry}/codex:${tag}"
-      - source: "${registry}/gemini:${tag}"
-      - source: "${registry}/opencode:${tag}"
       - source: "${registry}/agy:${tag}"
+    secrets:
+      - source: anthropic:personal
+        required: false
+      - source: anthropic:work
+        required: false
+      - source: openai
+        required: false
+      - source: gemini
+        required: false
+      - source: openrouter
+        required: false
     firewall:
       default: balanced
       deny:

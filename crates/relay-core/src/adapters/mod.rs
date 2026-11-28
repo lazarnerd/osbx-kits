@@ -139,12 +139,40 @@ impl HarnessEnv {
             }
         }
         if let Some(acc) = &self.account {
+            // Route outbound proxy traffic to the host-owned per-subscription credential slot
+            // (`HTTPS_PROXY=http://<account>@127.0.0.1:3128`) when running inside an osbx sandbox.
+            for var in ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] {
+                if let Ok(cur) = std::env::var(var)
+                    && let Some(rewritten) = with_proxy_user(&cur, &acc.name)
+                {
+                    env.insert(var.into(), rewritten);
+                }
+            }
             for (k, v) in &acc.env {
                 env.insert(k.clone(), v.clone());
             }
         }
         env
     }
+}
+
+/// Inject `user` as the HTTP Basic proxy username into `proxy_url`
+/// (e.g. `http://127.0.0.1:3128` -> `http://work@127.0.0.1:3128`).
+pub fn with_proxy_user(proxy_url: &str, user: &str) -> Option<String> {
+    let trimmed = proxy_url.trim();
+    let user = user.trim();
+    if trimmed.is_empty() || user.is_empty() {
+        return None;
+    }
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let host_part = match rest.find('@') {
+        Some(at) => &rest[at + 1..],
+        None => rest,
+    };
+    if host_part.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{user}@{host_part}"))
 }
 
 /// Result of compiling a [`CanonicalSession`] into a harness's native on-disk format.

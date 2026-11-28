@@ -21,7 +21,7 @@ capabilities:
           - platform.claude.com
   - type: com.docker.sandbox/credential@1
     optional: true
-    description: Blind proxy-side Anthropic API key injection
+    description: Blind proxy-side Anthropic API key and multi-subscription OAuth injection
     config:
       service: anthropic
       phase: runtime
@@ -31,6 +31,15 @@ capabilities:
           - domain: api.anthropic.com
             header: x-api-key
             format: "%s"
+      oauth:
+        tokenEndpoint:
+          host: platform.claude.com
+          path: /v1/oauth/token
+        resourceHosts:
+          - api.anthropic.com
+        sentinels:
+          accessToken: proxy-managed-anthropic-access
+          refreshToken: proxy-managed-anthropic-refresh
   - type: com.docker.sandbox/volume@1
     description: Per-sandbox Claude Code runtime state
     config:

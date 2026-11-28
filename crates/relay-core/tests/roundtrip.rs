@@ -381,4 +381,14 @@ fn manifest_discovery_loads_mixin_harnesses_d_overrides() {
     let claude = found.iter().find(|h| h.manifest.id == "claude").unwrap();
     assert_eq!(claude.manifest.display_name, "Custom Claude");
     assert!(claude.is_installed());
+
+    // Proxy URL username injection for osbx host-owned multi-subscription routing.
+    assert_eq!(
+        relay_core::adapters::with_proxy_user("http://127.0.0.1:3128", "work").as_deref(),
+        Some("http://work@127.0.0.1:3128")
+    );
+    assert_eq!(
+        relay_core::adapters::with_proxy_user("http://old@127.0.0.1:3128", "personal").as_deref(),
+        Some("http://personal@127.0.0.1:3128")
+    );
 }
