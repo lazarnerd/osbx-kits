@@ -1,7 +1,22 @@
 # Build context: repository root (`docker build -f kits/workload/relay/relay.dockerfile .`)
-FROM rust:1-bookworm AS builder
+#
+# cargo-chef splits the Rust build so dependencies get their own layer: the
+# `cook` layer is keyed only on recipe.json (dependency graph + Cargo.lock),
+# so source-only changes reuse it from the registry/gha layer cache and only
+# the workspace crates are recompiled.
+FROM lukemathwalker/cargo-chef:latest-rust-1-bookworm AS chef
 WORKDIR /src
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY rust-toolchain.toml ./
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release --locked -p relay-cli --bin relay --recipe-path recipe.json
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo build --release --locked -p relay-cli --bin relay
 
