@@ -217,20 +217,31 @@ fn cross_harness_roundtrip_claude_codex_gemini_opencode_agy() {
         ingest_native(&store, "opencode", None, &oc_path, Some(&relay_id), None).unwrap();
     assert_eq!(session.last_harness, "opencode");
 
-    // 5. Compile OpenCode -> Antigravity CLI (handoff-seed mode).
+    // 5. Compile OpenCode -> Antigravity CLI (native SQLite trajectory DB + `--conversation <id>`).
     let agy_spec = prepare_resume(&store, &mut session, "agy", "agy", &env).unwrap();
     assert!(!agy_spec.lossless_native);
-    assert_eq!(
-        agy_spec.args.first().map(String::as_str),
-        Some("--prompt-interactive")
-    );
-    assert_eq!(agy_spec.args.len(), 2);
-    assert!(agy_spec.args[1].contains("Fix virtio-fs mount race"));
-    let handoff_path = agy_spec.handoff_file.unwrap();
-    assert!(handoff_path.is_file());
-    let handoff = fs::read_to_string(&handoff_path).unwrap();
-    assert!(handoff.contains("Fix virtio-fs mount race"));
-    assert!(handoff.contains("I found the race condition."));
+    let agy_id = agy_spec
+        .native_session_id
+        .clone()
+        .expect("native agy conversation id");
+    assert_eq!(agy_spec.args, vec!["--conversation", agy_id.as_str()]);
+    let agy_db = agy_spec.native_path.expect("native agy sqlite db path");
+    assert!(agy_db.is_file());
+    assert_eq!(agy_db.extension().and_then(|e| e.to_str()), Some("db"));
+
+    // Re-import the native Antigravity SQLite DB back into canonical IR and verify all turns survive.
+    let reimported = ingest_native(&store, "agy", None, &agy_db, Some(&relay_id), None).unwrap();
+    assert_eq!(reimported.id, relay_id);
+    assert_eq!(reimported.title, "Fix virtio-fs mount race");
+    assert_eq!(reimported.last_harness, "agy");
+    assert!(reimported.turns.iter().any(|t| matches!(
+        t,
+        Turn::User { text, .. } if text.contains("Check the mount startup logic in main.rs")
+    )));
+    assert!(reimported.turns.iter().any(|t| matches!(
+        t,
+        Turn::Assistant { text, .. } if text.contains("I found the race condition.")
+    )));
 }
 
 #[test]

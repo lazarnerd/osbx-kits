@@ -21,6 +21,9 @@ pub enum RelayError {
     /// YAML serialization/deserialization error.
     #[error("YAML error: {0}")]
     Yaml(#[from] serde_yaml_ng::Error),
+    /// SQLite database error.
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
     /// Requested session was not found.
     #[error("session not found: {0}")]
     SessionNotFound(String),

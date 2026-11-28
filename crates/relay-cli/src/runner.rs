@@ -62,16 +62,28 @@ pub fn detect_git_branch(workdir: &Path) -> Option<String> {
 }
 
 /// Read the modification timestamp of a native session file or directory.
-/// For directory-based sessions (such as Antigravity's `brain/<conv-id>`), inspect the
-/// underlying transcript file's mtime because appending to a nested file does not update the
-/// top-level directory's inode mtime.
+/// - For directory-based sessions (such as Antigravity's `brain/<conv-id>`), inspect the
+///   underlying transcript file's mtime because appending to a nested file does not update the
+///   top-level directory's inode mtime.
+/// - For SQLite WAL databases (such as Antigravity's `conversations/<conv-id>.db`), take the
+///   maximum mtime across the `.db` file and its `-wal` sidecar if present.
 fn native_mtime(path: &Path) -> Option<SystemTime> {
     if path.is_dir()
         && let Some(transcript) = brain_transcript_path(path)
     {
         return fs::metadata(transcript).ok()?.modified().ok();
     }
-    fs::metadata(path).ok()?.modified().ok()
+    let mut best = fs::metadata(path).ok()?.modified().ok();
+    if path.extension().and_then(|e| e.to_str()) == Some("db") {
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        if let Ok(wal_mtime) = fs::metadata(PathBuf::from(wal)).and_then(|m| m.modified())
+            && best.is_none_or(|b| wal_mtime > b)
+        {
+            best = Some(wal_mtime);
+        }
+    }
+    best
 }
 
 type NativeStamp = (String, PathBuf, Option<SystemTime>);

@@ -144,11 +144,12 @@ fn relay_cli_bidirectional_claude_and_agy_resume_and_failure_rollback() {
     fs::create_dir_all(&fake_bin).unwrap();
 
     // Fake `agy` binary:
-    // - Requires `--prompt-interactive <prompt>` (or `--conversation <id>` or no args for `new`)
-    //   and exits with code 2 on bare positional args, matching real `agy` CLI behavior.
-    // - When `FAKE_AGY_FAIL=1`, exits with code 2 without creating any conversation.
-    // - Otherwise writes a real Antigravity CLI `transcript_full.jsonl` under
+    // - On `new` (no args): writes a real Antigravity CLI `transcript_full.jsonl` under
     //   `$HOME/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/`.
+    // - On `resume` (`--conversation <id>`): verifies `$HOME/.gemini/antigravity-cli/conversations/<id>.db`
+    //   exists (compiled natively by relay, NOT a Markdown handoff-seed prompt!) and fails with
+    //   exit 2 if any bare positional arg or `--prompt-interactive` is passed.
+    // - When `FAKE_AGY_FAIL=1`, exits with code 2 without modifying the DB.
     let fake_agy = fake_bin.join("agy");
     fs::write(
         &fake_agy,
@@ -158,14 +159,9 @@ if [ "${FAKE_AGY_FAIL:-0}" = "1" ]; then
   echo "simulated agy failure" >&2
   exit 2
 fi
-PROMPT=""
 CONV_ID=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --prompt-interactive|-i)
-      PROMPT="$2"
-      shift 2
-      ;;
     --conversation|-r|--resume)
       CONV_ID="$2"
       shift 2
@@ -176,16 +172,26 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-if [ -z "$CONV_ID" ]; then
-  CONV_ID="${FAKE_AGY_CONV_ID:-agy-conv-0001}"
+if [ -n "$CONV_ID" ]; then
+  DB="$HOME/.gemini/antigravity-cli/conversations/$CONV_ID.db"
+  if [ ! -f "$DB" ]; then
+    echo "warning: conversation \"$CONV_ID\" not found" >&2
+    exit 1
+  fi
+  # Simulate agy writing an updated brain transcript after native conversation resume.
+  BRAIN="$HOME/.gemini/antigravity-cli/brain/$CONV_ID/.system_generated/logs"
+  mkdir -p "$BRAIN"
+  printf '{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-28T22:00:00Z","content":"<USER_REQUEST>\\nWhat crates are in osbx?\\n</USER_REQUEST>"}\n' > "$BRAIN/transcript_full.jsonl"
+  printf '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-28T22:00:02Z","model":"gemini-4-neon-high","content":"Reply from fake agy."}\n' >> "$BRAIN/transcript_full.jsonl"
+  printf '{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-28T22:05:00Z","model":"gemini-4-neon-high","content":"Continued in fake claude."}\n' >> "$BRAIN/transcript_full.jsonl"
+  printf '{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-28T22:10:00Z","content":"<USER_REQUEST>\\nFollow-up in agy\\n</USER_REQUEST>"}\n' >> "$BRAIN/transcript_full.jsonl"
+  printf '{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-28T22:10:02Z","model":"gemini-4-neon-high","content":"Native agy follow-up reply."}\n' >> "$BRAIN/transcript_full.jsonl"
+  exit 0
 fi
-if [ -z "$PROMPT" ]; then
-  PROMPT="What crates are in osbx?"
-fi
+CONV_ID="${FAKE_AGY_CONV_ID:-agy-conv-0001}"
 BRAIN="$HOME/.gemini/antigravity-cli/brain/$CONV_ID/.system_generated/logs"
 mkdir -p "$BRAIN" "$HOME/.gemini/antigravity-cli/cache"
-printf '{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-28T22:00:00Z","content":"<USER_REQUEST>\\n%s\\n</USER_REQUEST>"}\n' \
-  "$(printf '%s' "$PROMPT" | head -n 1 | sed 's/"/\\"/g')" > "$BRAIN/transcript_full.jsonl"
+printf '{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-28T22:00:00Z","content":"<USER_REQUEST>\\nWhat crates are in osbx?\\n</USER_REQUEST>"}\n' > "$BRAIN/transcript_full.jsonl"
 printf '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-28T22:00:02Z","model":"gemini-4-neon-high","content":"Reply from fake agy."}\n' >> "$BRAIN/transcript_full.jsonl"
 "#,
     )
@@ -233,7 +239,7 @@ printf '{"type":"assistant","uuid":"a-resumed","sessionId":"%s","cwd":"%s","time
     fs::write(
         manifests.join("agy.yaml"),
         format!(
-            "id: agy\ndisplay_name: Antigravity CLI\nadapter: agy\nbinary: {}\nnative_export: false\n",
+            "id: agy\ndisplay_name: Antigravity CLI\nadapter: agy\nbinary: {}\nnative_export: true\n",
             fake_agy.display()
         ),
     )
@@ -323,12 +329,9 @@ printf '{"type":"assistant","uuid":"a-resumed","sessionId":"%s","cwd":"%s","time
         serde_json::from_slice(&run(&["list", "--json"], &[]).stdout).unwrap();
     assert_eq!(sessions[0]["last_harness"], "claude");
 
-    // Direction B (success): Resume `claude` -> `agy` via `--prompt-interactive` succeeds and
-    // ingests the new `agy` conversation.
-    let res_agy_ok = run(
-        &["resume", &sid, "--harness", "agy", "-a", "personal"],
-        &[("FAKE_AGY_CONV_ID", "conv-from-claude-2")],
-    );
+    // Direction B (success): Resume `claude` -> `agy` natively via compiled SQLite DB +
+    // `--conversation <id>` succeeds and ingests the follow-up turns.
+    let res_agy_ok = run(&["resume", &sid, "--harness", "agy", "-a", "personal"], &[]);
     assert!(
         res_agy_ok.status.success(),
         "claude -> agy failed: {}",
@@ -340,6 +343,13 @@ printf '{"type":"assistant","uuid":"a-resumed","sessionId":"%s","cwd":"%s","time
     assert_eq!(sessions[0]["title"], "What crates are in osbx?");
     assert_eq!(
         sessions[0]["native_ids"]["agy@personal"].as_str(),
-        Some("conv-from-claude-2")
+        Some("conv-from-agy-1")
+    );
+    assert!(
+        sessions[0]["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["text"].as_str() == Some("Native agy follow-up reply."))
     );
 }
