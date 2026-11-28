@@ -25,14 +25,21 @@ COPY --from=node_runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-RUN useradd -m -s /bin/bash -G sudo agent \
+RUN userdel -r ubuntu 2>/dev/null || true \
+    && groupdel ubuntu 2>/dev/null || true \
+    && useradd -m -u 1000 -s /bin/bash -G sudo agent \
     && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent \
     && chmod 0440 /etc/sudoers.d/agent
 
 COPY --from=builder /src/target/release/relay /usr/local/bin/relay
 COPY kits/workload/relay/relay.yaml /usr/share/sandbox/kit/relay/kit.yaml
 
-RUN mkdir -p /etc/relay/harnesses.d /opt/harnesses /home/agent/.local/share/relay \
+RUN mkdir -p /etc/relay/harnesses.d /opt/harnesses \
+       /home/agent/.local/share/relay \
+       /home/agent/.gemini \
+       /home/agent/.claude \
+       /home/agent/.cargo \
+       /home/agent/.cache/sccache \
     && chown -R agent:agent /home/agent
 
 ENV LANG=en_US.UTF-8 \
