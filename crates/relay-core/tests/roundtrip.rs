@@ -646,3 +646,88 @@ fn fresh_store_auto_discovers_osbx_preseeded_oauth_accounts() {
     let reopened = RelayStore::open(&root).unwrap();
     assert!(reopened.list_accounts(Some("claude")).unwrap().is_empty());
 }
+
+fn has_user(turns: &[Turn], needle: &str) -> bool {
+    turns
+        .iter()
+        .any(|t| matches!(t, Turn::User { text, .. } if text.contains(needle)))
+}
+
+fn has_assistant(turns: &[Turn], needle: &str) -> bool {
+    turns
+        .iter()
+        .any(|t| matches!(t, Turn::Assistant { text, .. } if text.contains(needle)))
+}
+
+#[test]
+fn handoff_seeded_transcript_reingest_keeps_prior_turns() {
+    let tmp = tempdir().unwrap();
+    let store = RelayStore::open(tmp.path().join("relay")).unwrap();
+    let claude_file = tmp
+        .path()
+        .join("11111111-2222-3333-4444-555555555555.jsonl");
+    fs::write(&claude_file, SAMPLE_CLAUDE_JSONL).unwrap();
+    let session = ingest_native(&store, "claude", None, &claude_file, None, None).unwrap();
+    let prior_len = session.turns.len();
+
+    // An older relay launched `agy --prompt-interactive "<handoff markdown>"`; agy logs that
+    // Markdown as its first user input.
+    let brain = tmp.path().join("brain").join("conv-seeded");
+    let logs = brain.join(".system_generated").join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let seed = serde_json::to_string(&format!(
+        "<USER_REQUEST>\n{}\n</USER_REQUEST>",
+        relay_core::ir::render_handoff_prompt(&session, &[])
+    ))
+    .unwrap();
+    fs::write(
+        logs.join("transcript.jsonl"),
+        format!(
+            "{{\"role\":\"user\",\"content\":{seed},\"timestamp\":\"2026-11-28T12:00:00Z\"}}\n\
+             {{\"role\":\"user\",\"content\":\"Now add a regression test\",\"timestamp\":\"2026-11-28T12:01:00Z\"}}\n\
+             {{\"role\":\"assistant\",\"content\":\"Added the test.\",\"timestamp\":\"2026-11-28T12:01:05Z\"}}\n"
+        ),
+    )
+    .unwrap();
+
+    let merged = ingest_native(&store, "agy", None, &brain, Some(&session.id), None).unwrap();
+    assert!(
+        !has_user(&merged.turns, relay_core::ir::HANDOFF_HEADER),
+        "handoff seed must not replace canonical history"
+    );
+    assert!(has_user(&merged.turns, "Check the mount startup logic"));
+    assert!(has_assistant(&merged.turns, "I found the race condition."));
+    assert!(has_user(&merged.turns, "Now add a regression test"));
+    assert!(has_assistant(&merged.turns, "Added the test."));
+    assert_eq!(merged.turns.len(), prior_len + 2);
+}
+
+#[test]
+fn agy_brain_dir_ingest_after_native_resume_keeps_exported_history() {
+    let tmp = tempdir().unwrap();
+    let store = RelayStore::open(tmp.path().join("relay")).unwrap();
+    let home = tmp.path().join("home");
+    let env = HarnessEnv::system(&home);
+    let claude_file = tmp
+        .path()
+        .join("11111111-2222-3333-4444-555555555555.jsonl");
+    fs::write(&claude_file, SAMPLE_CLAUDE_JSONL).unwrap();
+    let mut session = ingest_native(&store, "claude", None, &claude_file, None, None).unwrap();
+
+    let spec = prepare_resume(&store, &mut session, "agy", "agy", &env).unwrap();
+    let conv_id = spec.native_session_id.unwrap();
+
+    // `agy --conversation <id>` only logs the steps appended during that run to brain/.
+    let brain = env.agy_dir().join("brain").join(&conv_id);
+    let logs = brain.join(".system_generated").join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("transcript_full.jsonl"),
+        "{\"step_index\":7,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-28T12:00:00Z\",\"content\":\"<USER_REQUEST>\\nWhat next?\\n</USER_REQUEST>\"}\n",
+    )
+    .unwrap();
+
+    let merged = ingest_native(&store, "agy", None, &brain, Some(&session.id), None).unwrap();
+    assert!(has_user(&merged.turns, "Check the mount startup logic"));
+    assert!(has_assistant(&merged.turns, "I found the race condition."));
+}

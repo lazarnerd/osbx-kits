@@ -937,14 +937,18 @@ impl HarnessAdapter for AgyAdapter {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
-            if let Some(t) = brain_transcript_path(native_path) {
-                return import_transcript_jsonl(&t, Some(native_path), cid, workdir_hint);
-            }
+            // Prefer the sibling conversation DB: after `agy --conversation <id>` resumes a
+            // relay-exported DB, the brain transcript only logs the newly appended steps, while
+            // the DB holds the full trajectory. `import_sqlite_db` still switches to the brain
+            // transcript when it is at least as complete.
             if let Some(state_dir) = native_path.parent().and_then(Path::parent) {
                 let db_path = state_dir.join("conversations").join(format!("{cid}.db"));
                 if db_path.is_file() {
                     return import_sqlite_db(&db_path, workdir_hint);
                 }
+            }
+            if let Some(t) = brain_transcript_path(native_path) {
+                return import_transcript_jsonl(&t, Some(native_path), cid, workdir_hint);
             }
             let fallback = native_path
                 .join(".system_generated")
