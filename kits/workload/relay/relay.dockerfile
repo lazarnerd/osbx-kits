@@ -51,6 +51,7 @@ COPY kits/workload/relay/relay.yaml /usr/share/sandbox/kit/relay/kit.yaml
 
 RUN mkdir -p /etc/relay/harnesses.d /opt/harnesses \
        /home/agent/.local/share/relay \
+       /home/agent/.local/share/relay-accounts \
        /home/agent/.gemini \
        /home/agent/.claude \
        /home/agent/.cargo \
@@ -60,6 +61,8 @@ RUN mkdir -p /etc/relay/harnesses.d /opt/harnesses \
 ENV LANG=en_US.UTF-8 \
     TERM=xterm-256color \
     RELAY_HOME=/home/agent/.local/share/relay \
+    RELAY_ACCOUNTS_HOME=/home/agent/.local/share/relay-accounts \
+    CLAUDE_CONFIG_DIR=/home/agent/.claude \
     PATH="/usr/local/bin:/usr/bin:/bin"
 
 USER agent

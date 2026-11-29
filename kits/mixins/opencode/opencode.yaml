@@ -31,8 +31,8 @@ capabilities:
           - domain: openrouter.ai
             header: Authorization
             format: "Bearer %s"
-  - type: com.docker.sandbox/volume@1
-    description: Per-sandbox OpenCode storage
+  - type: com.docker.sandbox/host-mount@1
+    description: Host-global OpenCode auth and storage, kept across sandbox deletion
     config:
       path: /home/agent/.local/share/opencode
       mode: "0700"

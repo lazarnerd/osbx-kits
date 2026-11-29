@@ -42,15 +42,15 @@ capabilities:
           refreshToken: proxy-managed-anthropic-refresh
         credentialFile:
           path: ~/.claude/.credentials.json
-          accountPath: ~/.local/share/relay/accounts/claude/{{.Account}}/.credentials.json
+          accountPath: ~/.local/share/relay-accounts/claude/{{.Account}}/.credentials.json
           structure:
             claudeAiOauth:
               accessToken: "{{.AccessToken}}"
               refreshToken: "{{.RefreshToken}}"
               expiresAt: "{{.ExpiresAt}}"
               scopes: "{{.Scopes}}"
-  - type: com.docker.sandbox/volume@1
-    description: Per-sandbox Claude Code runtime state
+  - type: com.docker.sandbox/host-mount@1
+    description: Host-global Claude Code login and settings (CLAUDE_CONFIG_DIR, incl. .claude.json), kept across sandbox deletion
     config:
       path: /home/agent/.claude
       mode: "0700"

@@ -146,7 +146,7 @@ enum AccountCmd {
         /// Optional human-readable description.
         #[arg(short, long, default_value = "")]
         label: String,
-        /// Override isolated config dir (default: $RELAY_HOME/accounts/<harness>/<name>).
+        /// Override isolated config dir (default: $RELAY_ACCOUNTS_HOME/<harness>/<name>, else $RELAY_HOME/accounts/<harness>/<name>).
         #[arg(long)]
         config_dir: Option<PathBuf>,
         /// Extra environment variables (`KEY=VALUE`, repeatable).

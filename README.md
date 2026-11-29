@@ -42,7 +42,9 @@ osbx compose up
 
 ## Multiple Subscriptions / Accounts
 
-Configure multiple subscriptions per harness (e.g. several Claude Max/Pro accounts) with isolated auth and state directories (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `XDG_DATA_HOME`, `AGY_ACCOUNT`) stored under `$RELAY_HOME/accounts/<harness>/<name>/`:
+Configure multiple subscriptions per harness (e.g. several Claude Max/Pro accounts) with isolated auth and state directories (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `XDG_DATA_HOME`, `AGY_ACCOUNT`) stored under `$RELAY_ACCOUNTS_HOME/<harness>/<name>/` (registry: `$RELAY_ACCOUNTS_HOME/accounts.json`; falls back to `$RELAY_HOME/accounts/` when unset).
+
+Inside osbx the accounts root (`/home/agent/.local/share/relay-accounts`) is its own `host-mount@1`, separate from the per-project relay store. Without a compose override it lands in `$OSBX_HOME/kit-mounts/relay/…` and every sandbox shares it, so logins, onboarding and answered prompts (such as Claude's "use this API key?") survive deleting the sandbox and its `.relay` folder. The harness mixins mount their default state dirs (`~/.claude`, `~/.codex`, `~/.gemini`, `~/.local/share/opencode`, `~/.gemini/antigravity`) host-globally in the same way. Accounts left in an older `$RELAY_HOME/accounts.json` are migrated once (the legacy copy is renamed `*.migrated`).
 
 ```bash
 relay accounts add claude personal --label "Claude Max Personal" --default
