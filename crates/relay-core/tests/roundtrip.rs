@@ -731,3 +731,80 @@ fn agy_brain_dir_ingest_after_native_resume_keeps_exported_history() {
     assert!(has_user(&merged.turns, "Check the mount startup logic"));
     assert!(has_assistant(&merged.turns, "I found the race condition."));
 }
+
+#[test]
+fn accounts_live_in_separate_root_and_survive_store_reset() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("project-relay");
+    let accounts_root = tmp.path().join("global-accounts");
+
+    let store = RelayStore::open_with_accounts(&root, &accounts_root).unwrap();
+    let saved = store
+        .save_account(AccountProfile {
+            name: "personal".into(),
+            harness: "claude".into(),
+            label: String::new(),
+            config_dir: None,
+            env: BTreeMap::new(),
+            is_default: true,
+        })
+        .unwrap();
+    let dir = accounts_root.join("claude").join("personal");
+    assert_eq!(saved.config_dir.as_deref(), Some(dir.as_path()));
+    assert!(dir.is_dir());
+    assert!(accounts_root.join("accounts.json").is_file());
+    assert!(!root.join("accounts").exists());
+    assert!(!root.join("accounts.json").exists());
+    // The default dir is not pinned as an absolute path in the registry.
+    let raw = fs::read_to_string(accounts_root.join("accounts.json")).unwrap();
+    assert!(!raw.contains("config_dir"), "{raw}");
+    fs::write(
+        dir.join(".claude.json"),
+        r#"{"customApiKeyResponses":{"rejected":["x"]}}"#,
+    )
+    .unwrap();
+
+    // Wiping the per-project store keeps the subscription and its access settings.
+    fs::remove_dir_all(&root).unwrap();
+    let reopened = RelayStore::open_with_accounts(&root, &accounts_root).unwrap();
+    let acc = reopened.default_account("claude").unwrap().unwrap();
+    assert_eq!(acc.name, "personal");
+    assert_eq!(reopened.ensure_account_dir(&acc).unwrap(), dir);
+    assert!(dir.join(".claude.json").is_file());
+}
+
+#[test]
+fn legacy_in_store_accounts_migrate_to_accounts_root_once() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("relay");
+    let accounts_root = tmp.path().join("global-accounts");
+    let legacy_dir = root.join("accounts").join("claude").join("personal");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    fs::write(legacy_dir.join(".claude.json"), "{}").unwrap();
+    fs::write(
+        root.join("accounts.json"),
+        serde_json::json!([{
+            "name": "personal",
+            "harness": "claude",
+            "config_dir": legacy_dir,
+            "is_default": true
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    let store = RelayStore::open_with_accounts(&root, &accounts_root).unwrap();
+    let acc = store.default_account("claude").unwrap().unwrap();
+    assert_eq!(acc.config_dir, None);
+    let new_dir = accounts_root.join("claude").join("personal");
+    assert_eq!(store.ensure_account_dir(&acc).unwrap(), new_dir);
+    assert!(new_dir.join(".claude.json").is_file());
+    assert!(!root.join("accounts.json").exists());
+    assert!(!root.join("accounts").exists());
+    assert!(root.join("accounts.migrated").is_dir());
+
+    // A later delete is not undone by the leftover legacy copy.
+    assert!(store.delete_account("claude", "personal", false).unwrap());
+    let reopened = RelayStore::open_with_accounts(&root, &accounts_root).unwrap();
+    assert!(reopened.list_accounts(Some("claude")).unwrap().is_empty());
+}

@@ -337,7 +337,8 @@ pub struct AccountProfile {
     /// Optional human-readable label (e.g., `Claude Max (Work)`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
-    /// Optional custom config/state directory; defaults to `$RELAY_HOME/accounts/<harness>/<name>`.
+    /// Optional custom config/state directory; defaults to `<accounts root>/<harness>/<name>`
+    /// (`$RELAY_ACCOUNTS_HOME`, else `$RELAY_HOME/accounts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<std::path::PathBuf>,
     /// Extra environment variables injected when launching under this subscription.

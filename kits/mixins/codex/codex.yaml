@@ -31,8 +31,8 @@ capabilities:
           - domain: api.openai.com
             header: Authorization
             format: "Bearer %s"
-  - type: com.docker.sandbox/volume@1
-    description: Per-sandbox Codex CLI runtime state
+  - type: com.docker.sandbox/host-mount@1
+    description: Host-global Codex CLI login and settings, kept across sandbox deletion
     config:
       path: /home/agent/.codex
       mode: "0700"

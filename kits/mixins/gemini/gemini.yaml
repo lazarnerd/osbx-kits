@@ -31,8 +31,8 @@ capabilities:
           - domain: generativelanguage.googleapis.com
             header: x-goog-api-key
             format: "%s"
-  - type: com.docker.sandbox/volume@1
-    description: Per-sandbox Gemini CLI runtime state
+  - type: com.docker.sandbox/host-mount@1
+    description: Host-global Gemini CLI login and settings, kept across sandbox deletion
     config:
       path: /home/agent/.gemini
       mode: "0700"

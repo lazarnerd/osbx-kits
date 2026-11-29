@@ -16,6 +16,11 @@ capabilities:
     config:
       path: /home/agent/.local/share/relay
       mode: "0700"
+  - type: com.docker.sandbox/host-mount@1
+    description: Host-global subscription store (accounts.json + per-harness login, onboarding and access settings), shared by every sandbox and kept when the per-project relay store is deleted
+    config:
+      path: /home/agent/.local/share/relay-accounts
+      mode: "0700"
   - type: com.docker.sandbox/resources@1
     description: Recommended floor for running multiple coding harnesses
     config:

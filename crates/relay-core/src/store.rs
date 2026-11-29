@@ -14,6 +14,16 @@
 //!   skills/<name>/SKILL.md
 //!   mcp.json
 //! ```
+//!
+//! Subscriptions live in a separate accounts root (`$RELAY_ACCOUNTS_HOME`, else
+//! `<store>/accounts`), so logins and harness access settings can sit on a host-global mount
+//! that outlives the per-project store:
+//!
+//! ```text
+//! relay-accounts/
+//!   accounts.json             Registered subscriptions
+//!   <harness>/<name>/         Isolated harness config dir (CLAUDE_CONFIG_DIR, CODEX_HOME, ...)
+//! ```
 
 use crate::ir::{
     AccountProfile, CanonicalSession, InstructionDoc, McpServerConfig, MemoryEntry, MemoryScope,
@@ -26,46 +36,129 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Persistent canonical state store for `relay`.
+///
+/// Subscriptions (`accounts.json` plus each `<harness>/<name>/` config dir holding the harness's
+/// login, onboarding state and answered prompts) live under a separate *accounts root*
+/// (`$RELAY_ACCOUNTS_HOME`, else `<root>/accounts`). Pointing it at a host-global mount keeps
+/// logins and access settings when the per-project canonical store is wiped.
 #[derive(Debug, Clone)]
 pub struct RelayStore {
     root: PathBuf,
+    accounts_root: PathBuf,
 }
 
 impl RelayStore {
-    /// Open or initialize the store at `root`.
-    ///
-    /// On a fresh store (no `accounts.json` yet), any pre-seeded `accounts/<harness>/<name>/`
-    /// directories (such as OAuth credential files written on boot by `osbx`) are auto-registered
-    /// in `accounts.json` so subscriptions survive resetting `$RELAY_HOME`.
+    /// Open or initialize the store at `root`, with the accounts root from
+    /// `$RELAY_ACCOUNTS_HOME` (else `<root>/accounts`).
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
+        let accounts_root = std::env::var_os("RELAY_ACCOUNTS_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("accounts"));
+        Self::open_with_accounts(root, accounts_root)
+    }
+
+    /// Open or initialize the store at `root` with subscriptions kept under `accounts_root`.
+    ///
+    /// Accounts registered in an older store layout (`<root>/accounts.json` and
+    /// `<root>/accounts/<harness>/<name>/`) are migrated into `accounts_root` once. On a fresh
+    /// accounts root (no `accounts.json` yet), any pre-seeded `<harness>/<name>/` directories
+    /// (such as OAuth credential files written on boot by `osbx`) are auto-registered.
+    pub fn open_with_accounts(
+        root: impl Into<PathBuf>,
+        accounts_root: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        let root = root.into();
+        let accounts_root = accounts_root.into();
         fs::create_dir_all(root.join("sessions"))?;
         fs::create_dir_all(root.join("memory").join("user"))?;
         fs::create_dir_all(root.join("memory").join("project"))?;
         fs::create_dir_all(root.join("instructions").join("projects"))?;
         fs::create_dir_all(root.join("skills"))?;
-        fs::create_dir_all(root.join("accounts"))?;
-        let store = Self { root };
+        fs::create_dir_all(&accounts_root)?;
+        let store = Self {
+            root,
+            accounts_root,
+        };
+        store.migrate_legacy_accounts()?;
         store.discover_preseeded_accounts()?;
         Ok(store)
     }
 
-    fn discover_preseeded_accounts(&self) -> Result<()> {
-        let accounts_file = self.root.join("accounts.json");
-        if accounts_file.is_file() {
-            return Ok(());
+    /// Root directory holding `accounts.json` and per-subscription config dirs.
+    pub fn accounts_root(&self) -> &Path {
+        &self.accounts_root
+    }
+
+    fn accounts_file(&self) -> PathBuf {
+        self.accounts_root.join("accounts.json")
+    }
+
+    /// Move accounts from the pre-split layout (`<root>/accounts.json`, config dirs under
+    /// `<root>/accounts/`) into the accounts root. Existing entries and directories in the
+    /// accounts root win; the legacy files are renamed with a `.migrated` suffix afterwards so a
+    /// deleted account is never resurrected.
+    fn migrate_legacy_accounts(&self) -> Result<()> {
+        let legacy_file = self.root.join("accounts.json");
+        let legacy_dirs = self.root.join("accounts");
+        let separate = legacy_dirs != self.accounts_root;
+
+        let mut legacy: Vec<AccountProfile> = if legacy_file.is_file() {
+            serde_json::from_slice(&fs::read(&legacy_file)?)?
+        } else {
+            Vec::new()
+        };
+        if separate && legacy_dirs.is_dir() {
+            copy_missing(&legacy_dirs, &self.accounts_root)?;
         }
-        let accounts_root = self.root.join("accounts");
-        if !accounts_root.is_dir() {
+        if legacy_file.is_file() {
+            let mut all = self.list_accounts(None)?;
+            let has_default: Vec<String> = all
+                .iter()
+                .filter(|a| a.is_default)
+                .map(|a| a.harness.clone())
+                .collect();
+            for mut acc in legacy.drain(..) {
+                if all
+                    .iter()
+                    .any(|a| a.harness == acc.harness && a.name == acc.name)
+                {
+                    continue;
+                }
+                if acc.config_dir.as_deref()
+                    == Some(&legacy_dirs.join(&acc.harness).join(&acc.name))
+                {
+                    acc.config_dir = None;
+                }
+                if has_default.contains(&acc.harness) {
+                    acc.is_default = false;
+                }
+                all.push(acc);
+            }
+            self.write_accounts(&all)?;
+            fs::rename(&legacy_file, self.root.join("accounts.json.migrated"))?;
+        }
+        if separate && legacy_dirs.is_dir() {
+            fs::rename(&legacy_dirs, self.root.join("accounts.migrated"))?;
+        }
+        Ok(())
+    }
+
+    fn discover_preseeded_accounts(&self) -> Result<()> {
+        if self.accounts_file().is_file() {
             return Ok(());
         }
         let mut discovered = Vec::new();
-        for h_entry in fs::read_dir(&accounts_root)? {
+        for h_entry in fs::read_dir(&self.accounts_root)? {
             let h_entry = h_entry?;
             if !h_entry.file_type()?.is_dir() {
                 continue;
             }
             let harness = h_entry.file_name().to_string_lossy().into_owned();
+            if harness.starts_with('.') {
+                continue;
+            }
             let mut names = Vec::new();
             for a_entry in fs::read_dir(h_entry.path())? {
                 let a_entry = a_entry?;
@@ -74,16 +167,16 @@ impl RelayStore {
                 }
                 let name = a_entry.file_name().to_string_lossy().into_owned();
                 if !name.starts_with('.') {
-                    names.push((name, a_entry.path()));
+                    names.push(name);
                 }
             }
-            names.sort_by(|a, b| a.0.cmp(&b.0));
-            for (idx, (name, dir)) in names.into_iter().enumerate() {
+            names.sort();
+            for (idx, name) in names.into_iter().enumerate() {
                 discovered.push(AccountProfile {
                     name,
                     harness: harness.clone(),
                     label: String::new(),
-                    config_dir: Some(dir),
+                    config_dir: None,
                     env: std::collections::BTreeMap::new(),
                     is_default: idx == 0,
                 });
@@ -421,8 +514,7 @@ impl RelayStore {
 
     /// Default isolated config directory for a harness subscription profile.
     pub fn account_config_dir(&self, harness: &str, account_name: &str) -> PathBuf {
-        self.root
-            .join("accounts")
+        self.accounts_root
             .join(sanitize_slug(harness))
             .join(sanitize_slug(account_name))
     }
@@ -439,7 +531,7 @@ impl RelayStore {
 
     /// Load all saved account/subscription profiles from `accounts.json`.
     pub fn list_accounts(&self, harness: Option<&str>) -> Result<Vec<AccountProfile>> {
-        let path = self.root.join("accounts.json");
+        let path = self.accounts_file();
         let mut all: Vec<AccountProfile> = if path.is_file() {
             serde_json::from_slice(&fs::read(&path)?)?
         } else {
@@ -474,12 +566,14 @@ impl RelayStore {
     }
 
     /// Insert or update an account/subscription profile. If `account.is_default` is `true`,
-    /// clears `is_default` on other profiles for the same harness.
+    /// clears `is_default` on other profiles for the same harness. The returned profile always
+    /// carries its resolved `config_dir`; only an explicit override is persisted, so the default
+    /// dir follows the accounts root if it moves.
     pub fn save_account(&self, mut account: AccountProfile) -> Result<AccountProfile> {
         account.name = sanitize_slug(&account.name);
         let dir = self.ensure_account_dir(&account)?;
-        if account.config_dir.is_none() {
-            account.config_dir = Some(dir);
+        if dir == self.account_config_dir(&account.harness, &account.name) {
+            account.config_dir = None;
         }
         let mut all = self.list_accounts(None)?;
         if account.is_default {
@@ -498,6 +592,7 @@ impl RelayStore {
             all.push(account.clone());
         }
         self.write_accounts(&all)?;
+        account.config_dir = Some(dir);
         Ok(account)
     }
 
@@ -549,12 +644,28 @@ impl RelayStore {
     }
 
     fn write_accounts(&self, all: &[AccountProfile]) -> Result<()> {
-        let path = self.root.join("accounts.json");
-        let tmp = self.root.join("accounts.json.tmp");
+        let path = self.accounts_file();
+        let tmp = self.accounts_root.join("accounts.json.tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(all)?)?;
         fs::rename(&tmp, &path)?;
         Ok(())
     }
+}
+
+/// Recursively copy `src` into `dst`, skipping anything that already exists at the destination.
+fn copy_missing(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            copy_missing(&entry.path(), &target)?;
+        } else if ty.is_file() && !target.exists() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Stable short SHA-256 hash of a workspace path for storage keys.
