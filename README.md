@@ -5,6 +5,7 @@ Portable coding-agent environments for [`osbx`](https://github.com/lazarnerd/osb
 - **`relay` (`crates/relay-core`, `crates/relay-cli`)**: a lightweight Ratatui TUI + CLI session manager and canonical session/memory/instruction/skill/MCP compiler.
 - **Workload kit (`kits/workload/relay/`)**: Ubuntu 24.04 dev base running `relay` as the sandbox entrypoint with a persistent `host-mount@1` canonical store (`/home/agent/.local/share/relay`).
 - **Harness mixin kits (`kits/mixins/{claude,codex,gemini,opencode,agy}/`)**: isolated `/opt/harnesses/<name>` OCI overlays with `/etc/relay/harnesses.d/<name>.yaml` discovery manifests, `network-policy@1`, and `credential@1` rules.
+- **Windows mixin kits (`kits/mixins/gh-windows/`)**: `windows/amd64` OCI images for Windows sandboxes (`osbx create --template <windows-template> --kit .../gh-windows`). Content is staged relative to `C:\` and the descriptor at `ProgramData/sandbox/kit/<name>/kit.yaml`; osbx layers it onto the template. They build on any host with buildx (no Windows needed) and must be pushed: `./scripts/build-kits.sh --registry <registry> --push gh-windows`.
 
 ## How Cross-Harness Resume Works
 
