@@ -1,0 +1,48 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Flow Brain Mixin
+description: Installs the Flow Brain server and CLI into /opt/flow-brain with isolated state (~/.flow and ~/.flow-brain), pre-baked offline EmbeddingGemma model, port 3774 forwarding, and machine-level harness registration
+licenses: [AGPL-3.0-only]
+kind: mixin
+version: 0.1.0
+dockerfile: flow-brain.dockerfile
+provides:
+  - flow-brain@0.1.0
+capabilities:
+  - type: com.docker.sandbox/host-mount@1
+    description: Persistent Flow Brain application state, instance registry, agent bindings, and seeded EmbeddingGemma model cache
+    config:
+      path: /home/agent/.flow
+      mode: "0700"
+  - type: com.docker.sandbox/host-mount@1
+    description: Persistent Flow Brain FalkorDB graph database storage
+    config:
+      path: /home/agent/.flow-brain
+      mode: "0700"
+  - type: com.docker.sandbox/port@1
+    description: Flow Brain local HTTP UI and API port (isolated from t3code on 3773)
+    config:
+      name: flow-brain
+      container: 3774
+      transport: tcp
+  - type: com.docker.sandbox/lifecycle@1
+    description: Seed pre-baked EmbeddingGemma model, start Flow Brain headlessly on port 3774, and register all coding harnesses
+    config:
+      startup:
+        - command: ["/opt/flow-brain/bin/flow-brain-start"]
+          user: agent
+          env:
+            - http_proxy
+            - https_proxy
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - no_proxy
+            - NODE_EXTRA_CA_CERTS
+            - SSL_CERT_FILE
+            - CLAUDE_CONFIG_DIR
+            - ANTHROPIC_API_KEY
+            - OPENAI_API_KEY
+            - GEMINI_API_KEY
+            - OPENROUTER_API_KEY
+            - GH_TOKEN

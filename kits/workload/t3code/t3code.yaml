@@ -1,0 +1,35 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: T3 Code Workload
+description: Base Ubuntu 24.04 development workload booting the `t3` (T3 Code) control plane server on port 3773
+licenses: [MIT]
+kind: workload
+version: 0.1.0
+dockerfile: t3code.dockerfile
+provides:
+  - t3code@0.1.0
+args:
+  port:
+    description: TCP port for the T3 Code HTTP/WebSocket server inside the sandbox
+    default: "3773"
+    pattern: "[1-9][0-9]{0,4}"
+    env: T3CODE_PORT
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+    description: Standard sbx@1 agent environment (BASH_ENV, SANDBOX_NAME, WORKSPACE_DIR)
+  - type: com.docker.sandbox/host-mount@1
+    description: Persistent T3 Code home directory (SQLite state, threads, settings, pairing sessions, worktrees)
+    config:
+      path: /home/agent/.t3
+      mode: "0700"
+  - type: com.docker.sandbox/port@1
+    description: T3 Code HTTP/WebSocket control plane and web UI
+    config:
+      name: t3code
+      container: "${{ kit.args.port }}"
+      transport: tcp
+  - type: com.docker.sandbox/resources@1
+    description: Recommended floor for running T3 Code and coding agent harnesses
+    config:
+      cpu: 2
+      memory: 4GiB
