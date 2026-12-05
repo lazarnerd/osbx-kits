@@ -311,13 +311,18 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         } => {
             let mut loaded = store.load_session(&session)?;
             let discovered = discover_harnesses(None);
-            let bin = discovered
+            let manifest = discovered
                 .iter()
                 .find(|d| d.manifest.id == target)
-                .map(|d| d.manifest.binary.clone())
+                .map(|d| &d.manifest);
+            let bin = manifest
+                .map(|m| m.binary.clone())
                 .unwrap_or_else(|| target.clone());
             let env = runner::resolve_env(&store, &target, account.as_deref())?;
-            let spec = prepare_resume(&store, &mut loaded, &target, &bin, &env)?;
+            let mut spec = prepare_resume(&store, &mut loaded, &target, &bin, &env)?;
+            if let Some(m) = manifest {
+                m.apply_defaults(&mut spec);
+            }
             println!("harness:   {}", spec.harness);
             if let Some(acc) = &spec.account {
                 println!("account:   {acc}");

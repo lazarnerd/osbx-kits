@@ -1,6 +1,7 @@
 //! Harness discovery from `/etc/relay/harnesses.d/*.yaml` (dropped by Kit v3 mixins)
 //! merged with built-in harness defaults and `PATH` binary detection.
 
+use crate::adapters::LaunchSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,9 +21,12 @@ pub struct HarnessManifest {
     pub adapter: String,
     /// Executable name or absolute path.
     pub binary: String,
-    /// Default extra CLI arguments passed on every launch.
+    /// Default extra CLI arguments prepended on every launch.
     #[serde(default)]
     pub default_args: Vec<String>,
+    /// Default environment variables applied on every launch unless overridden by an account or adapter.
+    #[serde(default)]
+    pub default_env: BTreeMap<String, String>,
     /// Optional description shown in the TUI harness picker.
     #[serde(default)]
     pub description: String,
@@ -30,6 +34,21 @@ pub struct HarnessManifest {
     /// or uses handoff-seed launch mode (`false`).
     #[serde(default = "default_true")]
     pub native_export: bool,
+}
+
+impl HarnessManifest {
+    /// Apply this manifest's `default_args` (prepended before adapter args) and `default_env`
+    /// (without overwriting adapter or per-account overrides) to `spec`.
+    pub fn apply_defaults(&self, spec: &mut LaunchSpec) {
+        if !self.default_args.is_empty() {
+            let mut combined = self.default_args.clone();
+            combined.append(&mut spec.args);
+            spec.args = combined;
+        }
+        for (k, v) in &self.default_env {
+            spec.env.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -61,6 +80,7 @@ pub fn builtin_manifests() -> Vec<HarnessManifest> {
             adapter: "claude".into(),
             binary: "claude".into(),
             default_args: Vec::new(),
+            default_env: BTreeMap::new(),
             description: "Anthropic Claude Code CLI".into(),
             native_export: true,
         },
@@ -70,6 +90,7 @@ pub fn builtin_manifests() -> Vec<HarnessManifest> {
             adapter: "codex".into(),
             binary: "codex".into(),
             default_args: Vec::new(),
+            default_env: BTreeMap::new(),
             description: "OpenAI Codex coding harness".into(),
             native_export: true,
         },
@@ -79,6 +100,7 @@ pub fn builtin_manifests() -> Vec<HarnessManifest> {
             adapter: "gemini".into(),
             binary: "gemini".into(),
             default_args: Vec::new(),
+            default_env: BTreeMap::new(),
             description: "Google Gemini CLI".into(),
             native_export: true,
         },
@@ -88,6 +110,7 @@ pub fn builtin_manifests() -> Vec<HarnessManifest> {
             adapter: "opencode".into(),
             binary: "opencode".into(),
             default_args: Vec::new(),
+            default_env: BTreeMap::new(),
             description: "OpenCode multi-provider coding harness".into(),
             native_export: true,
         },
@@ -97,6 +120,7 @@ pub fn builtin_manifests() -> Vec<HarnessManifest> {
             adapter: "agy".into(),
             binary: "agy".into(),
             default_args: Vec::new(),
+            default_env: BTreeMap::new(),
             description: "Google Antigravity CLI".into(),
             native_export: true,
         },

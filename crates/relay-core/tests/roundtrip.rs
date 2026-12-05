@@ -808,3 +808,109 @@ fn legacy_in_store_accounts_migrate_to_accounts_root_once() {
     let reopened = RelayStore::open_with_accounts(&root, &accounts_root).unwrap();
     assert!(reopened.list_accounts(Some("claude")).unwrap().is_empty());
 }
+
+#[test]
+fn mixin_harness_manifests_default_to_bypass_permissions_while_builtins_stay_empty() {
+    use relay_core::adapters::{LaunchSpec, get_adapter};
+    use relay_core::manifest::{HarnessManifest, builtin_manifests};
+    use std::path::Path;
+
+    // Built-in host defaults must not bypass permissions implicitly.
+    for m in builtin_manifests() {
+        assert!(
+            m.default_args.is_empty(),
+            "builtin {} should have empty default_args",
+            m.id
+        );
+        assert!(
+            m.default_env.is_empty(),
+            "builtin {} should have empty default_env",
+            m.id
+        );
+    }
+
+    let mixins_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("kits/mixins");
+    let manifest_dir = tempdir().unwrap();
+    for id in ["claude", "codex", "gemini", "agy", "opencode"] {
+        let src = mixins_root.join(id).join("harness.yaml");
+        let raw = fs::read_to_string(&src)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", src.display()));
+        let parsed: HarnessManifest = serde_yaml_ng::from_str(&raw)
+            .unwrap_or_else(|e| panic!("failed to parse {}: {e}", src.display()));
+        assert_eq!(parsed.id, id);
+        fs::copy(&src, manifest_dir.path().join(format!("{id}.yaml"))).unwrap();
+    }
+
+    let discovered = discover_harnesses(Some(manifest_dir.path()));
+    let by_id: BTreeMap<String, HarnessManifest> = discovered
+        .into_iter()
+        .map(|d| (d.manifest.id.clone(), d.manifest))
+        .collect();
+
+    assert_eq!(
+        by_id["claude"].default_args,
+        vec!["--dangerously-skip-permissions"]
+    );
+    assert_eq!(
+        by_id["agy"].default_args,
+        vec!["--dangerously-skip-permissions"]
+    );
+    assert_eq!(
+        by_id["codex"].default_args,
+        vec!["--dangerously-bypass-approvals-and-sandbox"]
+    );
+    assert_eq!(by_id["gemini"].default_args, vec!["--approval-mode=yolo"]);
+    assert_eq!(
+        by_id["opencode"]
+            .default_env
+            .get("OPENCODE_PERMISSION")
+            .map(String::as_str),
+        Some(r#"{"*":"allow"}"#)
+    );
+
+    // Codex global flags must precede the `resume` subcommand.
+    let home = tempdir().unwrap();
+    let env = HarnessEnv::system(home.path());
+    let codex_adapter = get_adapter("codex").unwrap();
+    let mut codex_spec: LaunchSpec = codex_adapter.launch_resume(
+        &by_id["codex"].binary,
+        Some("sess-123"),
+        home.path(),
+        &env,
+        None,
+        None,
+    );
+    by_id["codex"].apply_defaults(&mut codex_spec);
+    assert_eq!(
+        codex_spec.args,
+        vec![
+            "--dangerously-bypass-approvals-and-sandbox",
+            "resume",
+            "sess-123",
+        ]
+    );
+
+    // OpenCode default_env is applied unless overridden by an account-level env var.
+    let opencode_adapter = get_adapter("opencode").unwrap();
+    let mut oc_spec = opencode_adapter.launch_new(&by_id["opencode"].binary, home.path(), &env);
+    by_id["opencode"].apply_defaults(&mut oc_spec);
+    assert_eq!(
+        oc_spec.env.get("OPENCODE_PERMISSION").map(String::as_str),
+        Some(r#"{"*":"allow"}"#)
+    );
+
+    let mut oc_override = opencode_adapter.launch_new(&by_id["opencode"].binary, home.path(), &env);
+    oc_override
+        .env
+        .insert("OPENCODE_PERMISSION".into(), r#"{"*":"ask"}"#.into());
+    by_id["opencode"].apply_defaults(&mut oc_override);
+    assert_eq!(
+        oc_override
+            .env
+            .get("OPENCODE_PERMISSION")
+            .map(String::as_str),
+        Some(r#"{"*":"ask"}"#)
+    );
+}
