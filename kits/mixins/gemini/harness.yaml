@@ -2,6 +2,7 @@ id: gemini
 display_name: Gemini CLI
 adapter: gemini
 binary: /opt/harnesses/gemini/node_modules/.bin/gemini
-default_args: []
+default_args:
+  - --approval-mode=yolo
 description: Google Gemini CLI coding harness
 native_export: true

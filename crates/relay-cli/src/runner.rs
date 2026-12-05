@@ -134,11 +134,7 @@ pub fn run_new_session(
     let adapter = get_adapter(&manifest.adapter)?;
     let before = latest_native_stamp(&*adapter, &env, workdir);
     let mut spec = adapter.launch_new(&manifest.binary, workdir, &env);
-    if !manifest.default_args.is_empty() {
-        let mut combined = manifest.default_args.clone();
-        combined.extend(spec.args);
-        spec.args = combined;
-    }
+    manifest.apply_defaults(&mut spec);
 
     let code = spawn_inherited(&spec)?;
 
@@ -191,11 +187,7 @@ pub fn run_resume_session(
         &target_manifest.binary,
         &env,
     )?;
-    if !target_manifest.default_args.is_empty() {
-        let mut combined = target_manifest.default_args.clone();
-        combined.extend(spec.args);
-        spec.args = combined;
-    }
+    target_manifest.apply_defaults(&mut spec);
     let lossless = spec.lossless_native;
     let pre_spec_mtime = spec.native_path.as_deref().and_then(native_mtime);
 

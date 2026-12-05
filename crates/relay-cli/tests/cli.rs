@@ -353,3 +353,113 @@ printf '{"type":"assistant","uuid":"a-resumed","sessionId":"%s","cwd":"%s","time
             .any(|t| t["text"].as_str() == Some("Native agy follow-up reply."))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn relay_cli_applies_manifest_default_args_and_default_env() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().unwrap();
+    let store = tmp.path().join("store");
+    let home = tmp.path().join("home");
+    let workdir = tmp.path().join("workspace");
+    let manifests = tmp.path().join("harnesses.d");
+    let fake_bin = tmp.path().join("bin");
+    let capture_log = tmp.path().join("captured.txt");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&manifests).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+
+    let fake_opencode = fake_bin.join("opencode");
+    fs::write(
+        &fake_opencode,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf 'ARGS=%s\\nPERM=%s\\n' \"$*\" \"${{OPENCODE_PERMISSION:-}}\" > '{}'\n",
+            capture_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_opencode, fs::Permissions::from_mode(0o755)).unwrap();
+
+    fs::write(
+        manifests.join("opencode.yaml"),
+        format!(
+            concat!(
+                "id: opencode\n",
+                "display_name: OpenCode\n",
+                "adapter: opencode\n",
+                "binary: {}\n",
+                "default_args:\n",
+                "  - --flag-from-manifest\n",
+                "default_env:\n",
+                "  OPENCODE_PERMISSION: '{{\"*\":\"allow\"}}'\n",
+                "native_export: true\n"
+            ),
+            fake_opencode.display()
+        ),
+    )
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_relay");
+    let run = |args: &[&str]| {
+        Command::new(bin)
+            .env("HOME", &home)
+            .env("RELAY_MANIFEST_DIR", &manifests)
+            .arg("--store")
+            .arg(&store)
+            .arg("--workdir")
+            .arg(&workdir)
+            .args(args)
+            .output()
+            .expect("spawn relay")
+    };
+
+    let new_out = run(&["new", "opencode"]);
+    assert!(
+        new_out.status.success(),
+        "new opencode failed: {}",
+        String::from_utf8_lossy(&new_out.stderr)
+    );
+    let captured = fs::read_to_string(&capture_log).unwrap();
+    assert!(captured.contains("ARGS=--flag-from-manifest"), "{captured}");
+    assert!(captured.contains(r#"PERM={"*":"allow"}"#), "{captured}");
+
+    let sessions: Vec<serde_json::Value> =
+        serde_json::from_slice(&run(&["list", "--json"]).stdout).unwrap();
+    let sid = sessions[0]["id"].as_str().unwrap();
+
+    // `relay export` reflects both `default_args` and `default_env`.
+    let exp = run(&["export", sid, "opencode"]);
+    assert!(
+        exp.status.success(),
+        "export failed: {}",
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let exp_out = String::from_utf8_lossy(&exp.stdout);
+    assert!(
+        exp_out.contains(r#"env:       OPENCODE_PERMISSION={"*":"allow"}"#),
+        "{exp_out}"
+    );
+    assert!(
+        exp_out.contains("--flag-from-manifest --session "),
+        "{exp_out}"
+    );
+
+    // `relay resume` also passes both `default_args` (prepended) and `default_env`.
+    let res = run(&["resume", sid]);
+    assert!(
+        res.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    let captured_resume = fs::read_to_string(&capture_log).unwrap();
+    assert!(
+        captured_resume.contains("ARGS=--flag-from-manifest --session "),
+        "{captured_resume}"
+    );
+    assert!(
+        captured_resume.contains(r#"PERM={"*":"allow"}"#),
+        "{captured_resume}"
+    );
+}

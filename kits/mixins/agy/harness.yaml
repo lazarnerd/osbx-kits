@@ -2,6 +2,7 @@ id: agy
 display_name: Antigravity CLI
 adapter: agy
 binary: /opt/harnesses/agy/bin/agy
-default_args: []
+default_args:
+  - --dangerously-skip-permissions
 description: Google Antigravity CLI
 native_export: true
