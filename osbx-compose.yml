@@ -1,20 +1,25 @@
-# Compose the `relay` workload kit with any combination of coding-harness mixin kits.
+# Compose workload kits (`relay` default, `t3code` opt-in profile) with coding-harness and tool mixin kits.
 #
 # 1. Validate offline:
 #      osbx compose plan
+#      osbx compose --profile t3code plan
 #
-# 2. Launch and attach to the `relay` TUI session manager (pulls images from GHCR):
+# 2. Launch and attach to the default `relay` TUI session manager (pulls images from GHCR):
 #      osbx compose up
 #
-#    Or test locally built images (`./scripts/build-kits.sh`):
+# 3. Launch the `t3code` web/CLI stack (`t3code` + `claude` + `agy` + `flow-brain` + `gortex`):
+#      osbx compose --profile t3code up t3code
+#
+#    Or test locally built images (`./scripts/build-kits.sh --registry localhost/osbx-kits --tag 0.1.0`):
 #      osbx compose --arg registry=localhost/osbx-kits --arg tag=0.1.0 up
+#      osbx compose --profile t3code --arg registry=localhost/osbx-kits --arg tag=0.1.0 up t3code
 
 version: "1"
 name: relay
 
 args:
   registry:
-    description: "OCI image prefix where the relay workload and harness mixin kits live"
+    description: "OCI image prefix where the workload and mixin kits live"
     default: "ghcr.io/lazarnerd/osbx-kits"
   tag:
     description: "Image tag for workload and mixin kits (e.g. `latest` or `0.1.0`)"
@@ -46,6 +51,43 @@ sandboxes:
       - source: "${registry}/relay:${tag}"
       - source: "${registry}/claude:${tag}"
       - source: "${registry}/agy:${tag}"
+    secrets:
+      - source: anthropic:personal
+        required: false
+      - source: anthropic:work
+        required: false
+      - source: openai
+        required: false
+      - source: gemini
+        required: false
+      - source: openrouter
+        required: false
+    firewall:
+      default: balanced
+      deny:
+        - "169.254.169.254"
+
+  # Opt-in T3 Code workload profile pre-wired with Claude, Antigravity (agy), Flow Brain, and Gortex.
+  # Boot with `osbx compose --profile t3code up t3code` (or override `--arg registry=... --arg tag=...`).
+  t3code:
+    profiles: [t3code]
+    agent: t3code
+    cpus: 4
+    memory: 8G
+    disk: 40G
+    workspace:
+      path: "${OSBX_PROJECT_DIR}"
+      mode: "${workspace_mode}"
+    ports:
+      - "127.0.0.1:3773:3773"
+      - "127.0.0.1:3774:3774"
+      - "127.0.0.1:7411:7411"
+    kits:
+      - source: "${registry}/t3code:${tag}"
+      - source: "${registry}/claude:${tag}"
+      - source: "${registry}/agy:${tag}"
+      - source: "${registry}/flow-brain:${tag}"
+      - source: "${registry}/gortex:${tag}"
     secrets:
       - source: anthropic:personal
         required: false

@@ -3,8 +3,14 @@
 Portable coding-agent environments for [`osbx`](https://github.com/lazarnerd/osbx) built on **Kit spec v3**:
 
 - **`relay` (`crates/relay-core`, `crates/relay-cli`)**: a lightweight Ratatui TUI + CLI session manager and canonical session/memory/instruction/skill/MCP compiler.
-- **Workload kit (`kits/workload/relay/`)**: Ubuntu 24.04 dev base running `relay` as the sandbox entrypoint with a persistent `host-mount@1` canonical store (`/home/agent/.local/share/relay`).
+- **Workload kits (`kits/workload/{relay,t3code}/`)**:
+  - `relay`: Ubuntu 24.04 dev base running `relay` as the sandbox entrypoint with a persistent `host-mount@1` canonical store (`/home/agent/.local/share/relay`).
+  - `t3code`: Ubuntu 24.04 + Node 22 dev base running [T3 Code](https://github.com/pingdotgg/t3code) (`t3 serve`) on port `3773` with persistent `host-mount@1` state at `~/.t3` (`/home/agent/.t3`), automatic `PATH` discovery of `/opt/harnesses/*` binaries, and startup pairing URL/code output.
 - **Harness mixin kits (`kits/mixins/{claude,codex,gemini,opencode,agy}/`)**: isolated `/opt/harnesses/<name>` OCI overlays with `/etc/relay/harnesses.d/<name>.yaml` discovery manifests, `network-policy@1`, and `credential@1` rules.
+- **Tool & memory mixin kits (`kits/mixins/{gh,flow-brain,gortex}/`)**:
+  - `gh`: GitHub CLI mixin.
+  - `flow-brain`: [Flow Brain](https://github.com/DaRealHansForSure/flow) local semantic memory & embeddings daemon on port `3774` with isolated persistent `host-mount@1` state at `~/.flow` (`/home/agent/.flow`) and `~/.flow-brain` (`/home/agent/.flow-brain`), an offline pre-baked `embeddinggemma-300M` (`embeddinggemma-300M-Q8_0.gguf`) model seeded into cache on startup, and idempotent `flow setup --harness all` integration (without auto-creating or auto-binding a Brain).
+  - `gortex`: [Gortex](https://github.com/zzet/gortex) code-intelligence daemon & CLI on port `7411` with persistent `host-mount@1` state at `~/.gortex` (`/home/agent/.gortex`), configurable `hook_mode` kit arg defaulting to `enrich` (`enrich`, `deny`, `consult-unlock`, `nudge`, `none`), user-level `gortex install`, and automatic `gortex track /workspace` on startup (never runs `gortex init`).
 - **Windows mixin kits (`kits/mixins/gh-windows/`)**: `windows/amd64` OCI images for Windows sandboxes (`osbx create --template <windows-template> --kit .../gh-windows`). Content is staged relative to `C:\` and the descriptor at `ProgramData/sandbox/kit/<name>/kit.yaml`; osbx layers it onto the template. They build on any host with buildx (no Windows needed) and must be pushed: `./scripts/build-kits.sh --registry <registry> --push gh-windows`.
 
 ## How Cross-Harness Resume Works
@@ -33,12 +39,45 @@ relay export <session-id> codex
 relay inspect <session-id> --handoff
 
 # Validate all Kit v3 descriptors and osbx-compose.yml
-osbx kit validate kits/workload/relay/relay.yaml kits/mixins/*/*.yaml
+osbx kit validate kits/workload/*/*.yaml kits/mixins/*/*.yaml
 osbx compose plan
+osbx compose --profile t3code plan
 
 # Build the OCI kit images locally and boot inside osbx
-./scripts/build-kits.sh
+./scripts/build-kits.sh --registry localhost/osbx-kits --tag 0.1.0
+
+# Default `relay` workload sandbox (pulls from GHCR unless --arg registry=... is passed)
 osbx compose up
+
+# Opt-in `t3code` workload sandbox (pre-wired with claude, agy, flow-brain, and gortex)
+osbx compose --profile t3code up t3code
+# Or with locally built images:
+osbx compose --profile t3code --arg registry=localhost/osbx-kits --arg tag=0.1.0 up t3code
+```
+
+## T3 Code + Flow Brain + Gortex Profile
+
+The opt-in `t3code` compose profile (`sandboxes.t3code` in [osbx-compose.yml](osbx-compose.yml)) pairs the `t3code` workload kit with `claude`, `agy`, `flow-brain`, and `gortex` using completely isolated ports and persistent host-mounted state directories:
+
+| Kit | Kind | Guest Port | Persistent State (`host-mount@1`) | Notes |
+|---|---|---|---|---|
+| `t3code` | workload | `3773` | `~/.t3` (`/home/agent/.t3`) | Runs `t3 serve` in the foreground, prints local URL & pairing code, puts `/opt/harnesses/*` on `PATH` |
+| `flow-brain` | mixin | `3774` | `~/.flow`, `~/.flow-brain` | Isolated from `~/.t3` / `3773`; seeds offline pre-baked `embeddinggemma-300M` GGUF and runs `flow setup --harness all` |
+| `gortex` | mixin | `7411` | `~/.gortex` (`/home/agent/.gortex`) | `hook_mode` kit arg defaults to `enrich`; installs hooks and auto-tracks `/workspace` (never runs `gortex init`) |
+
+Override Gortex's `hook_mode` kit arg in `osbx-compose.override.yml` (valid values: `enrich`, `deny`, `consult-unlock`, `nudge`, `none`):
+
+```yaml
+sandboxes:
+  t3code:
+    kits:
+      - source: "${registry}/t3code:${tag}"
+      - source: "${registry}/claude:${tag}"
+      - source: "${registry}/agy:${tag}"
+      - source: "${registry}/flow-brain:${tag}"
+      - source: "${registry}/gortex:${tag}"
+        args:
+          hook_mode: nudge
 ```
 
 ## Multiple Subscriptions / Accounts

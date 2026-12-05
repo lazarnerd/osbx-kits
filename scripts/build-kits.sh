@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the relay workload kit and all coding-harness mixin kit OCI images locally.
+# Build the workload kits (`relay`, `t3code`) and mixin kit OCI images locally.
 #
 # Usage:
 #   ./scripts/build-kits.sh [--registry localhost/osbx-kits] [--tag 0.1.0] [--push] [KIT...]
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "${#TARGETS[@]}" -eq 0 ]; then
-  TARGETS=(relay claude codex gemini opencode agy gh)
+  TARGETS=(relay t3code claude codex gemini opencode agy gh flow-brain gortex)
   if [ "$PUSH" = 1 ]; then
     TARGETS+=(gh-windows)
   fi
@@ -36,11 +36,14 @@ fi
 
 cd "$ROOT"
 for name in "${TARGETS[@]}"; do
-  if [ "$name" = "relay" ]; then
-    df="kits/workload/relay/relay.dockerfile"
-  else
-    df="kits/mixins/${name}/${name}.dockerfile"
-  fi
+  case "$name" in
+    relay|t3code)
+      df="kits/workload/${name}/${name}.dockerfile"
+      ;;
+    *)
+      df="kits/mixins/${name}/${name}.dockerfile"
+      ;;
+  esac
   echo "==> building ${REGISTRY}/${name}:${TAG} (${df})"
   case "$name" in
     *-windows)

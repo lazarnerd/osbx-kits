@@ -22,12 +22,15 @@ on:
         options:
           - all
           - relay
+          - t3code
           - claude
           - codex
           - gemini
           - opencode
           - agy
           - gh
+          - flow-brain
+          - gortex
 
 concurrency:
   group: publish-kits-${{ github.ref }}
@@ -49,13 +52,16 @@ jobs:
           SELECTED: ${{ inputs.kit || 'all' }}
         run: |
           all='[
-            {"kit":"relay","dockerfile":"kits/workload/relay/relay.dockerfile","description":"Relay cross-harness TUI session manager workload kit for osbx"},
-            {"kit":"claude","dockerfile":"kits/mixins/claude/claude.dockerfile","description":"Anthropic Claude Code harness mixin kit for osbx"},
-            {"kit":"codex","dockerfile":"kits/mixins/codex/codex.dockerfile","description":"OpenAI Codex CLI harness mixin kit for osbx"},
-            {"kit":"gemini","dockerfile":"kits/mixins/gemini/gemini.dockerfile","description":"Google Gemini CLI harness mixin kit for osbx"},
-            {"kit":"opencode","dockerfile":"kits/mixins/opencode/opencode.dockerfile","description":"OpenCode harness mixin kit for osbx"},
-            {"kit":"agy","dockerfile":"kits/mixins/agy/agy.dockerfile","description":"Google Antigravity CLI (agy) harness mixin kit for osbx"},
-            {"kit":"gh","dockerfile":"kits/mixins/gh/gh.dockerfile","description":"GitHub CLI (gh) mixin kit for osbx"}
+            {"kit":"relay","dockerfile":"kits/workload/relay/relay.dockerfile","license":"Apache-2.0","description":"Relay cross-harness TUI session manager workload kit for osbx"},
+            {"kit":"t3code","dockerfile":"kits/workload/t3code/t3code.dockerfile","license":"MIT","description":"T3 Code web & CLI coding-agent workload kit for osbx"},
+            {"kit":"claude","dockerfile":"kits/mixins/claude/claude.dockerfile","license":"Apache-2.0","description":"Anthropic Claude Code harness mixin kit for osbx"},
+            {"kit":"codex","dockerfile":"kits/mixins/codex/codex.dockerfile","license":"Apache-2.0","description":"OpenAI Codex CLI harness mixin kit for osbx"},
+            {"kit":"gemini","dockerfile":"kits/mixins/gemini/gemini.dockerfile","license":"Apache-2.0","description":"Google Gemini CLI harness mixin kit for osbx"},
+            {"kit":"opencode","dockerfile":"kits/mixins/opencode/opencode.dockerfile","license":"Apache-2.0","description":"OpenCode harness mixin kit for osbx"},
+            {"kit":"agy","dockerfile":"kits/mixins/agy/agy.dockerfile","license":"Apache-2.0","description":"Google Antigravity CLI (agy) harness mixin kit for osbx"},
+            {"kit":"gh","dockerfile":"kits/mixins/gh/gh.dockerfile","license":"Apache-2.0","description":"GitHub CLI (gh) mixin kit for osbx"},
+            {"kit":"flow-brain","dockerfile":"kits/mixins/flow-brain/flow-brain.dockerfile","license":"AGPL-3.0-only","description":"Flow Brain local semantic memory & embeddings mixin kit for osbx"},
+            {"kit":"gortex","dockerfile":"kits/mixins/gortex/gortex.dockerfile","license":"Apache-2.0","description":"Gortex code-intelligence & agent hook mixin kit for osbx"}
           ]'
           if [ "$SELECTED" = "all" ] || [ -z "$SELECTED" ]; then
             filtered=$(printf '%s' "$all" | jq -c '{include: .}')
@@ -108,7 +114,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=${{ matrix.description }}
-            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.licenses=${{ matrix.license }}
 
       - name: Build and push kit image
         uses: docker/build-push-action@v6

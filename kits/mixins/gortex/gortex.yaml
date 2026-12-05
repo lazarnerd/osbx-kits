@@ -1,0 +1,46 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Gortex Code Intelligence Mixin
+description: Installs the Gortex code-graph CLI and daemon (127.0.0.1:7411), configures user-level AI harness integrations, and tracks the sandbox workspace without modifying the repository tree
+sourceUrl: https://github.com/zzet/gortex
+licenses: [Apache-2.0]
+kind: mixin
+version: 0.1.0
+dockerfile: gortex.dockerfile
+provides:
+  - gortex@0.1.0
+args:
+  hook_mode:
+    default: enrich
+    enum:
+      - enrich
+      - deny
+      - consult-unlock
+      - nudge
+      - none
+    env: GORTEX_KIT_HOOK_MODE
+    description: Hook posture passed to `gortex install` (`enrich`, `deny`, `consult-unlock`, `nudge`, or `none` to pass `--no-hooks`)
+capabilities:
+  - type: com.docker.sandbox/host-mount@1
+    description: Persistent Gortex daemon state, SQLite graph store, and global config across sandbox restarts
+    config:
+      path: /home/agent/.gortex
+      mode: "0700"
+  - type: com.docker.sandbox/port@1
+    description: Gortex daemon HTTP JSON API (/v1/*) and MCP 2026 Streamable HTTP transport (/mcp)
+    config:
+      name: gortex
+      container: 7411
+      transport: tcp
+  - type: com.docker.sandbox/lifecycle@1
+    description: Start Gortex daemon on 127.0.0.1:7411, install user-level agent integrations, and track workspace
+    config:
+      startup:
+        - command:
+            - /usr/local/bin/gortex-kit-startup
+          env:
+            - GORTEX_KIT_HOOK_MODE
+            - WORKSPACE_DIR
+            - CLAUDE_CONFIG_DIR
+            - HOME
+            - PATH
