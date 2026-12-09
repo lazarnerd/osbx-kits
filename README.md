@@ -7,6 +7,7 @@ Portable coding-agent environments for [`osbx`](https://github.com/lazarnerd/osb
   - `relay`: Ubuntu 24.04 dev base running `relay` as the sandbox entrypoint with a persistent `host-mount@1` canonical store (`/home/agent/.local/share/relay`).
   - `t3code`: Ubuntu 24.04 + Node 22 dev base running [T3 Code](https://github.com/pingdotgg/t3code) (`t3 serve`) on port `3773` with persistent `host-mount@1` state at `~/.t3` (`/home/agent/.t3`), automatic `PATH` discovery of `/opt/harnesses/*` binaries, and startup pairing URL/code output.
 - **Harness mixin kits (`kits/mixins/{claude,codex,gemini,opencode,agy}/`)**: isolated `/opt/harnesses/<name>` OCI overlays with `/etc/relay/harnesses.d/<name>.yaml` discovery manifests, `network-policy@1`, and `credential@1` rules.
+- **`qwen` mixin (`kits/mixins/qwen/`)**: [Qwen Code](https://github.com/QwenLM/qwen-code) in `/opt/harnesses/qwen` plus a `qwen` launcher on `PATH`, pointed at an OpenAI-compatible endpoint (default `https://litellm.lazarnet.com/v1`, model `qwen4-35b-a3b`). See [Qwen Code via LiteLLM](#qwen-code-via-litellm).
 - **Tool & memory mixin kits (`kits/mixins/{gh,flow-brain,gortex}/`)**:
   - `gh`: GitHub CLI mixin.
   - `flow-brain`: [Flow Brain](https://github.com/DaRealHansForSure/flow) local semantic memory & embeddings daemon on port `3774` with isolated persistent `host-mount@1` state at `~/.flow` (`/home/agent/.flow`) and `~/.flow-brain` (`/home/agent/.flow-brain`), an offline pre-baked `embeddinggemma-300M` (`embeddinggemma-300M-Q8_0.gguf`) model seeded into cache on startup, and idempotent `flow setup --harness all` integration (without auto-creating or auto-binding a Brain).
@@ -79,6 +80,32 @@ sandboxes:
         args:
           hook_mode: nudge
 ```
+
+## Qwen Code via LiteLLM
+
+The `qwen` mixin has no relay adapter yet, so a sandbox boots straight into Qwen Code with `command: [qwen]` on top of the `relay` workload (which supplies Node 22):
+
+```yaml
+secrets:
+  litellm: {}            # once on the host: osbx secret set litellm  (paste a LiteLLM virtual key)
+
+sandboxes:
+  qwen:
+    agent: relay
+    command: [qwen]      # not `entrypoint:`, which osbx 0.0.18 splices into the sbx@1 launch wrapper wrongly
+    workspace: { path: "${OSBX_PROJECT_DIR}", mode: direct }
+    kits:
+      - source: ghcr.io/lazarnerd/osbx-kits/relay:latest
+      - source: ghcr.io/lazarnerd/osbx-kits/qwen:latest
+        args:            # all optional
+          host: litellm.lazarnet.com
+          model: qwen4-35b-a3b
+          context_window: "131072"
+          approval_mode: yolo
+    secrets: [litellm]
+```
+
+The launcher writes these settings as Qwen Code *system defaults* (the lowest layer), so `~/.qwen/settings.json` (host-mounted, kept across sandboxes) and project settings still override them. The key is a proxy sentinel inside the guest; the osbx proxy injects the real `litellm` secret as `Authorization: Bearer …` for `host` only.
 
 ## Multiple Subscriptions / Accounts
 

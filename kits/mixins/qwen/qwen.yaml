@@ -1,0 +1,54 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Qwen Code Harness Mixin
+description: Installs Qwen Code into /opt/harnesses/qwen with a `qwen` launcher wired to an OpenAI-compatible endpoint (LiteLLM by default) and blind API key injection
+sourceUrl: https://github.com/QwenLM/qwen-code
+licenses: [Apache-2.0]
+kind: mixin
+version: 0.1.0
+dockerfile: qwen.dockerfile
+provides:
+  - qwen@0.1.0
+args:
+  host:
+    default: litellm.lazarnet.com
+    env: QWEN_KIT_HOST
+    description: Host of the OpenAI-compatible endpoint; Qwen Code uses https://<host>/v1 and the `litellm` secret is injected for this host
+  model:
+    default: qwen4-35b-a3b
+    env: QWEN_KIT_MODEL
+    description: Model name on the endpoint
+  context_window:
+    default: "131072"
+    pattern: "[0-9]+"
+    env: QWEN_KIT_CONTEXT_WINDOW
+    description: Context window Qwen Code assumes for the model, in tokens
+  approval_mode:
+    default: yolo
+    enum: [plan, default, auto-edit, auto, yolo]
+    env: QWEN_KIT_APPROVAL_MODE
+    description: Default tool approval mode
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow the OpenAI-compatible endpoint
+    config:
+      runtime:
+        allow:
+          - "${{ kit.args.host }}"
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Blind proxy-side injection of the host secret `litellm` as a Bearer token
+    config:
+      service: litellm
+      phase: runtime
+      apiKey:
+        name: LITELLM_API_KEY
+        inject:
+          - domain: "${{ kit.args.host }}"
+            header: Authorization
+            format: "Bearer %s"
+  - type: com.docker.sandbox/host-mount@1
+    description: Host-global Qwen Code settings, sessions and memory, kept across sandbox deletion
+    config:
+      path: /home/agent/.qwen
+      mode: "0700"

@@ -28,6 +28,7 @@ on:
           - gemini
           - opencode
           - agy
+          - qwen
           - gh
           - flow-brain
           - gortex
@@ -59,6 +60,7 @@ jobs:
             {"kit":"gemini","dockerfile":"kits/mixins/gemini/gemini.dockerfile","license":"Apache-2.0","description":"Google Gemini CLI harness mixin kit for osbx"},
             {"kit":"opencode","dockerfile":"kits/mixins/opencode/opencode.dockerfile","license":"Apache-2.0","description":"OpenCode harness mixin kit for osbx"},
             {"kit":"agy","dockerfile":"kits/mixins/agy/agy.dockerfile","license":"Apache-2.0","description":"Google Antigravity CLI (agy) harness mixin kit for osbx"},
+            {"kit":"qwen","dockerfile":"kits/mixins/qwen/qwen.dockerfile","license":"Apache-2.0","description":"Qwen Code harness mixin kit for osbx (OpenAI-compatible endpoint via LiteLLM)"},
             {"kit":"gh","dockerfile":"kits/mixins/gh/gh.dockerfile","license":"Apache-2.0","description":"GitHub CLI (gh) mixin kit for osbx"},
             {"kit":"flow-brain","dockerfile":"kits/mixins/flow-brain/flow-brain.dockerfile","license":"AGPL-3.0-only","description":"Flow Brain local semantic memory & embeddings mixin kit for osbx"},
             {"kit":"gortex","dockerfile":"kits/mixins/gortex/gortex.dockerfile","license":"Apache-2.0","description":"Gortex code-intelligence & agent hook mixin kit for osbx"}
