@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "${#TARGETS[@]}" -eq 0 ]; then
-  TARGETS=(relay t3code claude codex gemini opencode agy gh flow-brain gortex)
+  TARGETS=(relay t3code claude codex gemini opencode agy qwen gh flow-brain gortex)
   if [ "$PUSH" = 1 ]; then
     TARGETS+=(gh-windows)
   fi
